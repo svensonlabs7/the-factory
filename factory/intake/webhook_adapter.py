@@ -538,13 +538,11 @@ def _seed_skills(workdir: Path, replace: tuple[str, ...] = ()) -> None:
 
 
 @contextmanager
-def _checkout(name: str, branch: str, base: str, target: Target, replace: tuple[str, ...] = ()):
+def _checkout(name: str, branch: str, base: str, target: Target):
     """A private clone for the sandbox, so it never sees the checkout the service runs from."""
     workdir = RUNS_DIR / name
     _run("git", "clone", "--quiet", "--branch", base, _run("git", "remote", "get-url", "origin", cwd=target.hub), str(workdir))
     _run("git", "checkout", "-B", branch, cwd=workdir)
-    if target.repo:
-        _seed_skills(workdir, replace)
     for key in ("user.name", "user.email"):
         _run("git", "config", key, _run("git", "config", key), cwd=workdir)
     try:
@@ -668,9 +666,10 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
     plan = _load(run_id).get("plan") or ""
 
     def run_lane(lane: reviews.Lane) -> Optional[str]:
-        with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target, replace=reviews.SKILLS) as workdir, \
+        with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target) as workdir, \
                 open(LOG_DIR / f"{run_id}.log", "a") as lf:
             _run("git", "fetch", "--quiet", "origin", f"{branch}:pr-head", cwd=workdir, retry=True)
+            _seed_skills(workdir, replace=reviews.SKILLS)
             lf.write(f"===== review {lane.check} =====\n")
             lf.flush()
             prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}")
@@ -714,6 +713,8 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
         lf.flush()
         for cmd in scans:
             _scan(workdir, target, lf, cmd)
+        if target.repo:  # after the scans, so they read only what the repo itself holds
+            _seed_skills(workdir)
         _restore_notes(workdir, _load(run_id))
         exit_code = _sandbox(workdir, prompt, AGENT_TIMEOUT, lf)
         if exit_code is None:
