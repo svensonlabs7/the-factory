@@ -60,11 +60,15 @@ AGENT_TIMEOUT_GRACE = 30  # seconds a timed-out round's SIGTERM gets before the 
 # Repos a trigger may name besides this one: FACTORY_REPOS in .env, comma separated "owner/name". Anything else is a 403.
 ALLOWED_REPOS = {r.strip().lower() for r in os.environ.get("FACTORY_REPOS", "").split(",") if r.strip()}
 REPO_URL = os.environ.get("FACTORY_REPO_URL", "https://github.com/{repo}.git")
-# Reads a clone as text before the sandbox runs anything in it (factory/qa/repo_scan.py). The command is overridable
-# only because the tests' FACTORY_ROOT is a temporary clone without it. SCAN_TIMEOUT covers the whole scan, so it must
-# stay above the scanner's own OSV_TIMEOUT.
+# Read a clone before the sandbox runs anything in it: repo_scan.py on every round, and agent_check.py (one model pass)
+# when a repo is onboarded. The commands are overridable only because the tests' FACTORY_ROOT is a temporary clone
+# without them. SCAN_TIMEOUT covers either one, so it must stay above their own OSV_TIMEOUT and CLAUDE_TIMEOUT.
 SCAN_CMD = shlex.split(os.environ.get("FACTORY_SCAN_CMD", f"python3 {FACTORY_ROOT}/factory/qa/repo_scan.py"))
-SCAN_TIMEOUT = 180
+AGENT_CHECK_CMD = shlex.split(os.environ.get("FACTORY_AGENT_CHECK_CMD", f"python3 {FACTORY_ROOT}/factory/qa/agent_check.py"))
+SCAN_TIMEOUT = 400
+# A repo the factory has not worked in gets an onboarding run first (onboard_task.md), whose PR adds this file.
+ENV_PROOF = ".factory/env.md"
+ONBOARD_TASK = (Path(__file__).with_name("onboard_task.md")).read_text()
 GH_BIN = os.environ.get("GH_BIN", "gh")
 DOCKER_BIN = os.environ.get("DOCKER_BIN", "docker")
 # A blocked PR gets this many fix rounds, each by a fresh builder, before the run escalates to HEARTBEAT.
@@ -440,10 +444,11 @@ def _home_repo() -> Optional[str]:
 @dataclass(frozen=True)
 class Target:
     """What a run builds for, worked out once per run by _target: the repo ("owner/name", None for this one), the
-    trusted checkout git runs in for it (fetch, scan, push), and its default branch."""
+    trusted checkout git runs in for it (fetch, scan, push), its default branch, and whether it still needs onboarding."""
     repo: Optional[str]
     hub: Path
     base: str
+    onboard: bool = False
 
     @property
     def gh(self) -> list[str]:
@@ -465,16 +470,28 @@ def _target(repo: Optional[str]) -> Target:
         shutil.rmtree(partial, ignore_errors=True)
         _run("git", "clone", "--quiet", "--no-checkout", REPO_URL.format(repo=repo), str(partial), retry=True)
         partial.rename(hub)
-    return Target(repo, hub, _run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=hub).removeprefix("origin/"))
+    base = _run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=hub).removeprefix("origin/")
+    _run("git", "fetch", "--quiet", "origin", base, cwd=hub, retry=True)
+    try:
+        proof = _run("git", "show", f"origin/{base}:{ENV_PROOF}", cwd=hub)
+    except RuntimeError:  # no proof yet: this repo has not been onboarded
+        return Target(repo, hub, base, onboard=True)
+    if not proof.startswith("Status: pass"):
+        raise RuntimeError(f"{ENV_PROOF} on {base} says this repo does not build or test here: {proof.splitlines()[0][:200]}")
+    return Target(repo, hub, base)
 
 
-def _scan(workdir: Path, target: Target, report) -> None:
+def _scan(workdir: Path, target: Target, report, cmd: list[str]) -> None:
     """Stop the build when the scan says so. Another repo is scanned strictly: anything suspicious that the operator has
     not acknowledged (factory/scan-acks.txt) stops it. This repo's own tree is the operator's and every PR to it goes
-    through the gate, so only a malicious finding stops it. The report goes to the run's log either way."""
+    through the gate, so only a malicious finding stops it. The report goes to the run's log, and to the builder's
+    notes, where an onboarding run reads the verdict for the brief."""
     strict = ["--strict"] if target.repo else []
-    done = subprocess.run([*SCAN_CMD, str(workdir), "--repo", target.repo or _home_repo() or "-", *strict], capture_output=True, text=True, timeout=SCAN_TIMEOUT)
+    done = subprocess.run([*cmd, str(workdir), "--repo", target.repo or _home_repo() or "-", *strict], capture_output=True, text=True, timeout=SCAN_TIMEOUT)
     report.write(done.stdout)
+    (workdir / NOTES_DIR).mkdir(parents=True, exist_ok=True)
+    with (workdir / NOTES_DIR / "scan.txt").open("a") as notes:
+        notes.write(done.stdout)
     verdict, *details = done.stdout.splitlines() or [""]
     if done.returncode not in (0, 1, 2) or not verdict.startswith("scan: "):  # a crash or bad arguments is not a verdict
         raise RuntimeError(f"the scan failed to run: {(done.stderr.strip() or verdict)[-300:]}")
@@ -614,7 +631,9 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
             open(log_path, "a") as lf:
         lf.write(f"===== attempt {attempt} =====\n")
         lf.flush()
-        _scan(workdir, target, lf)
+        _scan(workdir, target, lf, SCAN_CMD)
+        if target.onboard and attempt == 0:
+            _scan(workdir, target, lf, AGENT_CHECK_CMD)
         _restore_notes(workdir, _load(run_id))
         # Its own session, so a timeout can SIGTERM/SIGKILL the whole process group, not just this one process.
         process = subprocess.Popen(
@@ -639,6 +658,10 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
         if exit_code:
             raise AgentFailed(exit_code, output=log_path.read_text()[start:][-LOG_TAIL:])
         _publish_notes(run_id, workdir)
+        # The onboarding's HTML map stays on this machine for the operator; floorplan keeps it out of git.
+        floorplan = workdir / "floorplan" / "index.html"
+        if target.onboard and floorplan.is_file() and floorplan.resolve() == workdir.resolve() / "floorplan" / "index.html":
+            shutil.copy(floorplan, LOG_DIR / f"{run_id}.map.html")
         head = _push(branch, workdir, since, target)
         _log_action(run_id, "pushed", head=head)
         return head
@@ -698,6 +721,12 @@ def _run_agent(run_id: str, prompt: str, branch: str) -> None:
         if problems := _problems():
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
         target = _target(repo)
+        if target.onboard:
+            # Never worked in here: this run onboards the repo instead, and the request is sent again once its PR merges.
+            task = ONBOARD_TASK.format(request=task)
+            prompt = _build_prompt(task, branch, run_id)
+            _update(run_id, onboarding=True)
+            _log_action(run_id, "onboarding")
         head = _build_round(run_id, 0, prompt, branch, f"origin/{target.base}", target)
         body = _pr_body(_load(run_id))
         title = next((line.strip() for line in task.splitlines() if line.strip()), branch)[:72]
@@ -948,6 +977,7 @@ def _recover() -> None:
         elif run.get("finished_at", meta.stat().st_mtime) < cutoff:
             meta.unlink(missing_ok=True)
             (LOG_DIR / f"{run_id}.log").unlink(missing_ok=True)
+            (LOG_DIR / f"{run_id}.map.html").unlink(missing_ok=True)
             _actions_log(run_id).unlink(missing_ok=True)
 
 

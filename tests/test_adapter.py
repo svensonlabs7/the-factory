@@ -37,6 +37,7 @@ def sign(body: bytes, timestamp=None, secret=SECRET) -> dict:
 
 FAKE_AGENT = """#!/bin/sh
 echo $$ > "$FAKE_AGENT_STATE/last-pid"
+printf '%s' "$2" > "$FAKE_AGENT_STATE/last-prompt"
 [ -n "$FAKE_IGNORE_TERM" ] && trap '' TERM
 cd "$1" || exit 1
 echo "cwd=$PWD branch=$(git branch --show-current)"
@@ -73,6 +74,7 @@ if [ -n "$FAKE_USAGE_LIMIT" ]; then
         exit 1
     fi
 fi
+[ -n "$FAKE_MAP" ] && { mkdir -p floorplan; echo map > floorplan/index.html; }
 if [ "${FAKE_COMMIT:-1}" = 1 ]; then
     echo "change $$ ${FAKE_SECRET:-}" > change.txt
     git add -A
@@ -207,6 +209,10 @@ def adapter(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-token")
     monkeypatch.setenv("FACTORY_SCAN_CMD", f"python3 {pathlib.Path(__file__).resolve().parents[1]}/factory/qa/repo_scan.py")
     monkeypatch.setenv("FACTORY_SCAN_ACKS", str(tmp_path / "scan-acks.txt"))
+    # The onboarding's model pass, faked: FAKE_AGENT_CHECK picks its verdict, and each call is counted.
+    (tmp_path / "fake-agent-check.sh").write_text('echo x >> "$FAKE_AGENT_STATE/agent-checks"; echo "scan: ${FAKE_AGENT_CHECK:-safe}"; '
+                                                  '[ "${FAKE_AGENT_CHECK:-safe}" = safe ] || exit 2\n')
+    monkeypatch.setenv("FACTORY_AGENT_CHECK_CMD", f"sh {tmp_path / 'fake-agent-check.sh'}")
     sys.modules.pop("factory.intake.webhook_adapter", None)
     module = importlib.import_module("factory.intake.webhook_adapter")
     monkeypatch.setattr(module, "CHECKS_POLL", 0)
@@ -234,6 +240,8 @@ def foreign(tmp_path, monkeypatch):
     seed = tmp_path / "foreign-seed"
     git(tmp_path, "clone", "-q", str(remote), str(seed))
     (seed / "app.txt").write_text("app")
+    (seed / ".factory").mkdir()
+    (seed / ".factory/env.md").write_text("Status: pass\n")  # onboarded already; the onboarding tests take it away
     git(seed, "add", "-A")
     git(seed, "commit", "-q", "-m", "seed")
     git(seed, "push", "-q", "origin", "HEAD:trunk")
@@ -582,7 +590,7 @@ def test_a_run_for_another_repo_builds_pushes_and_opens_its_pr_there(foreign_app
     # The branch went to the other repo, off its default branch, and not to this one.
     assert git(foreign, "rev-list", "--count", f"trunk..factory/{run_id}") == "1"
     assert f"factory/{run_id}" not in git(root, "ls-remote", "origin")
-    assert set(git(foreign, "ls-tree", "-r", "--name-only", f"factory/{run_id}").split()) == {"app.txt", "change.txt"}  # no seeded skills
+    assert set(git(foreign, "ls-tree", "-r", "--name-only", f"factory/{run_id}").split()) == {"app.txt", ".factory/env.md", "change.txt"}  # no seeded skills
     create = (root.parent / "gh-state" / "create-args").read_text()
     assert "--repo acme/app" in create and "--base trunk" in create
     assert "skills=yes" in (root / ".factory-logs" / f"{run_id}.log").read_text()  # the builder had the factory's skills
@@ -666,6 +674,50 @@ def test_this_repos_own_suspicious_findings_only_warn(adapter, tmp_path):
     run_id = trigger(client).json()["run_id"]
     assert wait_done(client, run_id)["status"] == "completed"
     assert "scan: suspicious" in (root / ".factory-logs" / f"{run_id}.log").read_text()
+
+
+def remove_from_foreign(tmp_path, name):
+    seed = tmp_path / "foreign-seed"
+    git(seed, "rm", "-q", name)
+    git(seed, "commit", "-q", "-m", f"remove {name}")
+    git(seed, "push", "-q", "origin", "HEAD:trunk")
+
+
+def test_a_repo_never_worked_in_is_onboarded_first_with_the_request_as_context(foreign_app, tmp_path, monkeypatch):
+    _, root, client = foreign_app
+    remove_from_foreign(tmp_path, ".factory/env.md")
+    monkeypatch.setenv("FAKE_MAP", "1")
+    run_id = trigger(client, repo="acme/app", task="Add a dark mode toggle").json()["run_id"]
+    run = wait_done(client, run_id)
+    assert run["status"] == "completed" and run["onboarding"] is True
+    assert (root.parent / "gh-state" / "title").read_text() == "Onboard the factory to this repository. Do not change its application code, and"[:72]
+    log = (root / ".factory-logs" / f"{run_id}.log").read_text()
+    assert "prompt-start=/poteto-mode " in log and (root.parent / "agent-state" / "agent-checks").read_text() == "x\n"
+    assert (root / ".factory-logs" / f"{run_id}.map.html").read_text() == "map\n"  # the HTML map was kept
+    assert "Add a dark mode toggle" in (root.parent / "agent-state" / "last-prompt").read_text()
+
+
+def test_a_repo_whose_agent_files_steer_an_agent_is_refused_at_onboarding(foreign_app, tmp_path, monkeypatch):
+    _, root, client = foreign_app
+    remove_from_foreign(tmp_path, ".factory/env.md")
+    monkeypatch.setenv("FAKE_AGENT_CHECK", "malicious")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "error" and "scan stopped this build (malicious)" in run["error"]
+    assert not (root.parent / "agent-state" / "last-pid").exists()
+
+
+def test_an_onboarded_repo_builds_the_request_without_the_model_pass(foreign_app):
+    _, root, client = foreign_app
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "completed" and "onboarding" not in run
+    assert not (root.parent / "agent-state" / "agent-checks").exists()
+
+
+def test_a_repo_whose_env_proof_failed_is_not_built(foreign_app, tmp_path):
+    _, _, client = foreign_app
+    push_to_foreign(tmp_path, ".factory/env.md", "Status: fail: the tests need a database\n")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "error" and "does not build or test here: Status: fail: the tests need a database" in run["error"]
 
 
 def test_a_run_for_this_repo_does_not_set_a_repo(adapter):
