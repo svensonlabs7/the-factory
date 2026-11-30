@@ -65,6 +65,21 @@ every lane with the reason; `protect.sh` made the PR BLOCKED on those exact name
 protect a private repo's branches**, so the test repo was made public (it holds only a README and the caller). A
 private product repo needs GitHub Pro (or stays unprotected, so the gate is advisory there): decide before item 5.
 
+### 2c. The factory runs the reviews for other repos — status: todo
+Operator decision, 2026-11-30: no Claude token in any repo but this one. A token stored as a repo secret can be read by
+anyone with write access to that repo, and every review there bills the operator.
+- For a repo other than this one, after each push the adapter runs the three lanes itself, each in the sandbox (the
+  builder's image, internal network and proxy), on a clone of the repo's default branch with the PR as a ref and this
+  repo's gate skills copied over the clone's, as qa-gate.yml does. Thermo-nuclear gets the routed systems checks and
+  the plan. Each lane writes its review to the notes, ending PASS or BLOCK; no verdict is REVIEW-NOT-RUN.
+- It posts each result as a commit status `gate / <lane>` and the reviews as one PR comment, both checked with
+  gitleaks first, so `protect.sh`'s required checks still decide merges and fix rounds read the same findings.
+- Another repo then needs no caller workflow and no secret: `attach.sh` is retired, and `create.sh` seeds a README
+  instead of the caller.
+- Only the factory's own PRs are reviewed there; a person's PR in that repo is not, until a webhook adds it.
+Done when: a run for another repo is reviewed with no token in that repo, its PR shows the three statuses and the
+review comment, and protection blocks a failing one.
+
 ### 3. Scan every build for free — status: done
 The zero-token wall, on every build of every repo, including this one.
 - `factory/qa/repo_scan.py`, same shape as `rules.py`: install hooks (`postinstall`, `preinstall`, `setup.py`
