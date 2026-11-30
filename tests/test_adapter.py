@@ -233,6 +233,7 @@ def adapter(tmp_path, monkeypatch):
     monkeypatch.setenv("FACTORY_AGENT_CHECK_CMD", f"sh {tmp_path / 'fake-agent-check.sh'}")
     sys.modules.pop("factory.intake.webhook_adapter", None)
     module = importlib.import_module("factory.intake.webhook_adapter")
+    module.dashboard._pr_cache.clear()  # dashboard.py is imported once, so its cache would outlive each test's adapter
     monkeypatch.setattr(module, "CHECKS_POLL", 0)
     monkeypatch.setattr(module, "CHECKS_TIMEOUT", 3)
     monkeypatch.setattr(module, "RETRY_DELAYS", (0, 0))  # a regression that waits forever should fail fast
