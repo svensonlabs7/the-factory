@@ -70,6 +70,11 @@ SCAN_TIMEOUT = 400
 # A repo the factory has not worked in gets an onboarding run first (onboard_task.md), whose PR adds this file.
 ENV_PROOF = ".factory/env.md"
 ONBOARD_TASK = (Path(__file__).with_name("onboard_task.md")).read_text()
+# A trigger with "new": true creates the repo first (factory/qa/create.sh), but only under this owner; empty turns it off.
+NEW_REPO_OWNER = os.environ.get("FACTORY_NEW_REPO_OWNER", "").lower()
+NEW_REPO_VISIBILITY = os.environ.get("FACTORY_NEW_REPO_VISIBILITY", "private")
+CREATE_CMD = shlex.split(os.environ.get("FACTORY_CREATE_CMD", f"{FACTORY_ROOT}/factory/qa/create.sh"))
+NEW_APP_TASK = (Path(__file__).with_name("new_app_task.md")).read_text()
 GH_BIN = os.environ.get("GH_BIN", "gh")
 DOCKER_BIN = os.environ.get("DOCKER_BIN", "docker")
 # A blocked PR gets this many fix rounds, each by a fresh builder, before the run escalates to HEARTBEAT.
@@ -218,6 +223,8 @@ class TriggerPayload(BaseModel):
     branch: Optional[str] = Field(default=None, pattern=r"^factory/[A-Za-z0-9][A-Za-z0-9._/-]*$")
     # The repo to build for, "owner/name"; omitted means this one. Checked against FACTORY_REPOS in /trigger.
     repo: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")
+    # Create `repo` as a new app first. Allowed only under FACTORY_NEW_REPO_OWNER.
+    new: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -486,11 +493,14 @@ class Work(NamedTuple):
     onboarding: bool = False
 
 
-def _work(target: Target, request: str) -> Work:
-    """A repo the factory has not worked in is onboarded first (onboard_task.md, plus the model pass), with the request
-    as context. One whose ENV_PROOF does not start with "Status: pass" is not built for. This repo is always ready."""
+def _work(target: Target, request: str, new: bool = False) -> Work:
+    """A new app is built from its request after a spec (new_app_task.md). A repo the factory has not worked in is
+    onboarded first (onboard_task.md, plus the model pass), with the request as context. One whose ENV_PROOF does not
+    start with "Status: pass" is not built for. This repo is always ready."""
     if target.repo is None:
         return Work(request, (SCAN_CMD,))
+    if new:
+        return Work(NEW_APP_TASK.format(title=(request.splitlines() or [''])[0][:60], request=request), (SCAN_CMD,))
     _run("git", "fetch", "--quiet", "origin", target.base, cwd=target.hub, retry=True)
     if not _run("git", "ls-tree", "--name-only", f"origin/{target.base}", "--", ENV_PROOF, cwd=target.hub):  # no proof yet
         return Work(ONBOARD_TASK.format(request=request), (SCAN_CMD, AGENT_CHECK_CMD), onboarding=True)
@@ -713,8 +723,10 @@ def _run_agent(run_id: str, branch: str) -> None:
         # Fail before the build spends plan usage on work that could not be pushed or turned into a PR.
         if problems := _problems():
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
+        if run.get("new"):
+            _run(*CREATE_CMD, run["repo"], NEW_REPO_VISIBILITY)  # /trigger made sure there is one; fails if it exists
         target = _target(repo)
-        work = _work(target, request)
+        work = _work(target, request, run.get("new", False))
         task = work.task  # what this run builds; for an onboarding run, the request is sent again once its PR merges
         _update(run_id, task=task, request=request, onboarding=work.onboarding)
         head = _build_round(run_id, 0, _build_prompt(task, branch, run_id), branch, f"origin/{target.base}", target, work.scans)
@@ -820,7 +832,9 @@ async def trigger(request: Request):
         repo = payload.repo.lower() if payload.repo else None
         if repo == _home_repo():
             repo = None
-        if repo and repo not in ALLOWED_REPOS:
+        if payload.new and not (repo and NEW_REPO_OWNER and repo.split("/")[0] == NEW_REPO_OWNER):
+            raise HTTPException(status_code=403, detail="new repo not allowed")
+        if repo and not payload.new and repo not in ALLOWED_REPOS:
             raise HTTPException(status_code=403, detail="repo not allowed")
     except HTTPException as exc:
         # A 422's detail echoes the rejected input, so it is logged as a fixed string.
@@ -829,7 +843,7 @@ async def trigger(request: Request):
 
     run_id = str(uuid.uuid4())[:8]
     branch = payload.branch or f"factory/{run_id}"
-    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo)
+    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new)
     _log_action(run_id, "queued")
 
     log.info("Queued run %s: branch=%s", run_id, branch)

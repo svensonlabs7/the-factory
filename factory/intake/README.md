@@ -113,6 +113,25 @@ default branch is read once from that clone, so delete it if the repo renames it
 Until the QA gate and branch protection are installed in that repo (roadmap item 2b), its PR gets no review, and
 the run waits for checks that never come and ends as an error after `CHECKS_TIMEOUT`. Only allow-list a repo once it has them.
 
+## Building a new app
+
+A trigger with `"new": true` and a `repo` that does not exist yet creates it and builds the app:
+
+```bash
+FACTORY_NEW_REPO_OWNER=svensonlabs7      # in .env; without it, "new" is a 403
+FACTORY_NEW_REPO_VISIBILITY=private      # or public; GitHub's free plan cannot protect a private repo
+BODY='{"task": "A habit tracker for one person, with a weekly summary", "repo": "svensonlabs7/habits", "new": true}'
+```
+
+The name must be under `FACTORY_NEW_REPO_OWNER` (it need not be in `FACTORY_REPOS`). `factory/qa/create.sh` creates the
+repo with one commit on `main`, the gate's caller pinned to this repo's current main, and requires the three lanes
+with `protect.sh`. That commit is the one direct push to a base branch the factory makes: an empty repo has no base to
+open a PR against. If the repo already exists the run ends with an error and changes nothing. On the free plan a
+private repo stops at `protect.sh` with GitHub's reason. The builder then follows `new_app_task.md`, in one PR: the spec
+(`CLAUDE.md`: pinned stack, structure, test strategy, constraints) before any code, `docs/why.md`, the smallest app that
+meets the request with tests, and `.factory/env.md`. Set the repo's `CLAUDE_CODE_OAUTH_TOKEN` secret before its first
+review, and add it to `FACTORY_REPOS` to send it more work.
+
 ## Onboarding a repo
 
 The first run for a repo whose default branch has no `.factory/env.md` is an onboarding run, whatever the request

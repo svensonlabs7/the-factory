@@ -98,3 +98,26 @@ esac''')
     body = json.loads((tmp_path / "put.json").read_text())
     assert body["enforce_admins"] is True and body["required_status_checks"]["strict"] is True
     assert subprocess.run([ROOT / "factory/qa/protect.sh", "../x"], env=env, capture_output=True).returncode == 2
+
+
+def test_create_makes_the_repo_with_only_the_pinned_caller_on_main_then_protects_it(tmp_path):
+    env = fake_gh(tmp_path, '''echo "$*" >> "$STATE/gh.log"
+case "$1 $2" in
+  "repo create") git init -q --bare -b main "$STATE/remotes/$3.git" ;;
+  "api repos/svensonlabs7/the-factory/commits/main") echo abc123def ;;
+  "repo view") echo main ;;
+  "api -X") cat > "$STATE/put.json" ;;
+esac''')
+    (tmp_path / "remotes" / "acme").mkdir(parents=True)
+    env["FACTORY_REPO_URL"] = f"{tmp_path}/remotes/{{repo}}.git"
+    done = subprocess.run([ROOT / "factory/qa/create.sh", "acme/fresh", "public"], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    remote = tmp_path / "remotes" / "acme" / "fresh.git"
+    files = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=remote, capture_output=True, text=True, check=True).stdout.split()
+    assert files == [".github/workflows/qa-gate.yml"]
+    workflow = subprocess.run(["git", "show", "main:.github/workflows/qa-gate.yml"], cwd=remote, capture_output=True, text=True).stdout
+    assert "qa-gate.yml@abc123def" in workflow and "branches: [main]" in workflow
+    log = (tmp_path / "gh.log").read_text()
+    assert "repo create acme/fresh --public" in log and json.loads((tmp_path / "put.json").read_text())["enforce_admins"] is True
+    bad = subprocess.run([ROOT / "factory/qa/create.sh", "acme/other", "internal"], env=env, capture_output=True, text=True)
+    assert bad.returncode == 2 and "visibility is private or public" in bad.stderr

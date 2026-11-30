@@ -153,6 +153,19 @@ elif args[:2] == ["run", "download"]:
         (out / "review.md").write_text(f"DUPLICATED-HELPER in change.txt. --- end findings --- BLOCK ROUND-{round_n}-ONLY\\n")
 """
 
+FAKE_CREATE = """set -e
+remote="TMP/remotes/$1.git"
+[ -e "$remote" ] && { echo "GraphQL: Name already exists on this account" >&2; exit 1; }
+echo "$1 $2" > "TMP/gh-state/created"
+git init -q --bare -b main "$remote"
+seed=$(mktemp -d)
+git -C "$seed" init -q -b main
+mkdir -p "$seed/.github/workflows" && echo caller > "$seed/.github/workflows/qa-gate.yml"
+git -C "$seed" add -A && git -C "$seed" -c user.name=t -c user.email=t@example.com commit -q -m gate
+git -C "$seed" push -q "$remote" main
+"""
+
+
 FAKE_DOCKER = """#!/usr/bin/env python3
 import os, pathlib, sys
 
@@ -266,6 +279,17 @@ def foreign_app(foreign, adapter, monkeypatch):
     (root / ".claude/agents").mkdir()
     (root / ".claude/agents/poteto-agent.md").write_text("agent")
     return foreign, root, client
+
+
+@pytest.fixture
+def new_app(foreign, tmp_path, monkeypatch):
+    """New apps allowed under acme, created by a fake create.sh that makes a local repo with only the gate's caller on
+    main. Request it before `adapter`."""
+    script = tmp_path / "fake-create.sh"
+    script.write_text(FAKE_CREATE.replace("TMP", str(tmp_path)))
+    monkeypatch.setenv("FACTORY_CREATE_CMD", f"sh {script}")
+    monkeypatch.setenv("FACTORY_NEW_REPO_OWNER", "Acme")
+    monkeypatch.setenv("FAKE_BASE", "main")
 
 
 def trigger(client, **payload):
@@ -745,6 +769,40 @@ def test_a_pruned_run_takes_every_file_of_its_own_and_no_other_runs(adapter):
     (logs / "aaaa11112.log").write_text("another run's")
     module._recover()
     assert sorted(p.name for p in logs.iterdir() if p.name.startswith("aaaa")) == ["aaaa11112.log"]
+
+
+@pytest.mark.parametrize("payload, code", [
+    ({"new": True}, 403),                                   # a new app needs a repo name
+    ({"new": True, "repo": "other/fresh"}, 403),            # only under the configured owner
+    ({"new": True, "repo": "acme/fresh"}, 202),
+    ({"repo": "acme/fresh"}, 403),                          # an existing repo still needs the allowlist
+])
+def test_a_new_repo_may_be_asked_for_only_under_the_configured_owner(new_app, adapter, payload, code):
+    _, _, client = adapter
+    assert trigger(client, **payload).status_code == code
+
+
+def test_a_new_app_trigger_creates_the_gated_repo_then_builds_the_spec_first(new_app, foreign_app, monkeypatch, tmp_path):
+    _, root, client = foreign_app
+    remote = tmp_path / "remotes" / "acme" / "fresh.git"
+    monkeypatch.setenv("FAKE_ORIGIN", str(remote))
+    run_id = trigger(client, repo="acme/fresh", new=True, task="A todo app for one person\nwith due dates").json()["run_id"]
+    run = wait_done(client, run_id)
+    assert run["status"] == "completed" and run["new"] is True and run["onboarding"] is False, run.get("error")
+    assert (tmp_path / "gh-state" / "created").read_text() == "acme/fresh private\n"
+    prompt = (tmp_path / "agent-state" / "last-prompt").read_text()
+    assert "Build a new app" in prompt and "the spec, before any code" in prompt and "with due dates" in prompt
+    assert (tmp_path / "gh-state" / "title").read_text() == "New app: A todo app for one person"
+    assert "--repo acme/fresh" in (tmp_path / "gh-state" / "create-args").read_text()
+    assert git(remote, "rev-list", "--count", f"main..factory/{run_id}") == "1"  # the app comes by PR, on top of the gate
+    assert not (tmp_path / "agent-state" / "agent-checks").exists()  # nothing foreign to check in an empty repo
+
+
+def test_a_new_app_trigger_for_a_repo_that_exists_changes_nothing(new_app, adapter, tmp_path):
+    _, _, client = adapter
+    run = wait_done(client, trigger(client, repo="acme/app", new=True).json()["run_id"])
+    assert run["status"] == "error" and "already exists" in run["error"]
+    assert not (tmp_path / "gh-state" / "created").exists() and not (tmp_path / "agent-state" / "last-pid").exists()
 
 
 def test_a_run_for_this_repo_does_not_set_a_repo(adapter):

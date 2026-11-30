@@ -95,18 +95,24 @@ Proven by tests with a fake builder and model. Live, the model check failed clos
 ("the scan failed to run"). The real onboarding needs a signed trigger, so it is item 6's first step: onboard a small
 public open-source repo forked under `svensonlabs7`, check the brief, then send it a feature request.
 
-### 5. New app from an idea — status: todo
-The greenfield path. The brief comes first, because without conventions the builder invents them.
-- From the request, write the brief as a spec before any code: pinned stack, structure, test strategy, constraints
-  in the golden-rules form (commands not suggestions, lists labelled exhaustive or examples, versions pinned).
-- Create the private repo under `svensonlabs7` with `gh`, commit the brief and the gate caller, set branch
-  protection with item 2's script, then run the first build as a normal factory run.
-- A trigger with `repo` that does not exist yet, plus `new: true`, takes this path. Nothing else is new.
-Done when: one trigger produces a new repo, a protected `main`, a passing gate, and a first PR that builds and tests.
+### 5. New app from an idea — status: done (its live trigger is part of item 6)
+A trigger with `"new": true` and a `repo` under `FACTORY_NEW_REPO_OWNER` creates the repo with `factory/qa/create.sh`
+(one commit on `main`: the gate's caller, pinned; then `protect.sh`), and the run builds from `new_app_task.md`: the spec
+in `CLAUDE.md` before any code (pinned stack, structure, test strategy, constraints in the golden-rules form),
+`docs/why.md` (the "why we built this" record, operator decision 4), the smallest app with tests, and `.factory/env.md`.
+Proven by tests with a fake `create.sh` and builder, and live for `create.sh`: on 2026-11-30 it created
+`svensonlabs7/factory-new-app-test` (public) with only the caller pinned to `2490f41` and main protected on the three
+lanes. A real new-app run needs a signed trigger, so it is item 6's second step.
 
 ### 6. Prove it end to end **(human)** — status: todo
 The operator names one real existing app and one real app idea. The loop stops here until they do, then runs
 items 4 and 5 against them and fixes what breaks. Until then, the fixtures from items 4 and 5 stand in.
+Every step below needs a signed trigger, so the operator either sends them or says the loop may sign with the
+webhook secret in `.env`:
+1. Item 1: one ordinary run on this repo; its PR shows `## Guide` and `## Plan`, and the gate cites the plan.
+2. Item 4: add a fork of the named existing app to `FACTORY_REPOS`, attach and protect it, set its token secret, and
+   send it a request. Its onboarding PR has an accurate brief and `env.md`; after merging, resend the request.
+3. Item 5: with the private-repo decision made and `.env` set, send the app idea with `"new": true`.
 
 ### 7. Gate hygiene — status: todo
 - The ux-laws lane gave opposite verdicts on identical vendored code (#70). Skip checksum-pinned third-party files
@@ -117,4 +123,5 @@ items 4 and 5 against them and fixes what breaks. Until then, the fixtures from 
 - Run `infra/backup-secrets.sh` and store the result off this machine (the Backups gap stays open until then).
 - Time a rebuild on a spare Mac from `infra/README.md`.
 - Name the two real targets for item 6.
-- Decide how private product repos get branch protection: GitHub Pro, or accept an advisory gate.
+- Decide how private product repos get branch protection: GitHub Pro, or accept an advisory gate. Then set
+  `FACTORY_NEW_REPO_OWNER=svensonlabs7` and `FACTORY_NEW_REPO_VISIBILITY` in `.env`, and restart the adapter.
