@@ -20,24 +20,24 @@ Fork PRs fail the check.
 
 ## Gating another repo
 
-The factory builds for other repos (`"repo"` in a trigger), and their PRs go through the same lanes. A repo is
-attached in three steps, none of which the build loop does for you:
+The factory builds for other repos (`"repo"` in a trigger), and their PRs get the same three lanes, run by the factory
+itself (`factory/intake/reviews.py`), so that repo holds no Claude token and no workflow. A token stored as a repo
+secret can be read by anyone with write access to that repo, and every review there would bill the operator.
+
+After each push, the adapter runs each lane in scope in the sandbox (the builder's image, internal network and
+egress proxy) on a clone of the repo's default branch, with the PR as the ref `pr-head` and this repo's gate skills
+copied over any of the repo's own, as `qa-gate.yml` does here. Thermo-nuclear gets the routed systems checks and the
+builder's plan. Each lane writes its review to the notes, ending PASS or BLOCK, and the adapter posts the commit status
+`gate / <lane>` (pending, then success, failure, or error when the reviewer gave no verdict) and one PR comment with
+every review, after gitleaks. To make the statuses required, once per repo:
 
 ```bash
-factory/qa/attach.sh owner/name      # opens a PR adding caller.yml, pinned to this repo's current main
-# merge that PR, then:
-factory/qa/protect.sh owner/name     # requires the three lanes on its default branch, for admins too
-gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo owner/name
+factory/qa/protect.sh owner/name     # requires gate / <lane> on its default branch, for admins too
 ```
 
-The caller (`caller.yml`) is a `pull_request_target` workflow whose one job, `gate`, calls this repo's `qa-gate.yml` at
-the pinned commit and passes it only the token secret. The gate then fetches this repo's skills, scripts and cards
-(`.claude/`, `factory/qa/`, `knowledge/systems/`) at that same commit (`job.workflow_sha`) and copies them beside the
-other repo's base checkout, never over its own files; a file of the repo's own that shadows one is named in the log.
-The PR's files stay git refs, as here. The checks appear as `gate / thermo-nuclear`, `gate / ponytail-review`
-and `gate / ux-laws`; the adapter strips the prefix. A repo without the token secret fails every lane with the reason.
-To move a repo to a newer gate, change the pinned commit in its caller. Its own tests are not part of
-this gate: add them as a required check yourself, and the onboarding step records the commands.
+Only the factory's own PRs are reviewed there: a person's PR in that repo gets no statuses, so protection blocks it
+until the factory is told about it. Its own tests are not part of this gate; the onboarding step records the commands.
+A test keeps `reviews.LANES` in step with this workflow's matrix.
 
 ## Scanning a repo before building in it
 

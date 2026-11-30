@@ -51,7 +51,8 @@ A trigger names the repo it is for.
 Done when: tests prove a run for a second repo builds off its default branch, pushes and opens its PR there, and reads
 findings from there; the first real run needs the operator's webhook secret, so the loop does not do one.
 
-### 2b. Target any repo: the gate — status: done
+### 2b. Target any repo: the gate — status: done, then replaced by 2c
+2c retired the caller, `attach.sh` and the gate's `workflow_call` path: the factory now runs other repos' reviews itself.
 - Make `qa-gate.yml` callable (`on: workflow_call`) as well as `pull_request_target`, so another repo's caller
   (`factory/qa/caller.yml`, about ten lines, pinned by commit SHA) runs the same lanes with this repo's skills and
   cards. The adapter strips the caller's `gate / ` prefix from check names. `factory/qa/attach.sh owner/name` opens
@@ -65,7 +66,7 @@ every lane with the reason; `protect.sh` made the PR BLOCKED on those exact name
 protect a private repo's branches**, so the test repo was made public (it holds only a README and the caller). A
 private product repo needs GitHub Pro (or stays unprotected, so the gate is advisory there): decide before item 5.
 
-### 2c. The factory runs the reviews for other repos — status: todo
+### 2c. The factory runs the reviews for other repos — status: done (its live run is part of item 6)
 Operator decision, 2026-11-30: no Claude token in any repo but this one. A token stored as a repo secret can be read by
 anyone with write access to that repo, and every review there bills the operator.
 - For a repo other than this one, after each push the adapter runs the three lanes itself, each in the sandbox (the
@@ -112,7 +113,7 @@ public open-source repo forked under `svensonlabs7`, check the brief, then send 
 
 ### 5. New app from an idea — status: done (its live trigger is part of item 6)
 A trigger with `"new": true` and a `repo` under `FACTORY_NEW_REPO_OWNER` creates the repo with `factory/qa/create.sh`
-(one commit on `main`: the gate's caller, pinned; then `protect.sh`), and the run builds from `new_app_task.md`: the spec
+(one commit on `main`: a README, since 2c; then `protect.sh`), and the run builds from `new_app_task.md`: the spec
 in `CLAUDE.md` before any code (pinned stack, structure, test strategy, constraints in the golden-rules form),
 `docs/why.md` (the "why we built this" record, operator decision 4), the smallest app with tests, and `.factory/env.md`.
 Proven by tests with a fake `create.sh` and builder, and live for `create.sh`: on 2026-11-30 it created
@@ -125,8 +126,8 @@ items 4 and 5 against them and fixes what breaks. Until then, the fixtures from 
 Every step below needs a signed trigger, so the operator either sends them or says the loop may sign with the
 webhook secret in `.env`:
 1. Item 1: one ordinary run on this repo; its PR shows `## Guide` and `## Plan`, and the gate cites the plan.
-2. Item 4: add a fork of the named existing app to `FACTORY_REPOS`, attach and protect it, set its token secret, and
-   send it a request. Its onboarding PR has an accurate brief and `env.md`; after merging, resend the request.
+2. Item 4: add a fork of the named existing app to `FACTORY_REPOS`, protect it, and send it a request (no token in it,
+   since 2c). Its onboarding PR has an accurate brief and `env.md`; after merging, resend the request.
 3. Item 5: with the private-repo decision made and `.env` set, send the app idea with `"new": true`.
 
 ### 7. Gate hygiene — status: todo

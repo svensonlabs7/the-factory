@@ -110,8 +110,8 @@ exists, which it does not in another repo. The run record, the dashboard and HEA
 clone is made beside its final folder and renamed into place, so a restart mid-clone leaves nothing half-made; its
 default branch is read once from that clone, so delete it if the repo renames its default branch.
 
-Until the QA gate and branch protection are installed in that repo (roadmap item 2b), its PR gets no review, and
-the run waits for checks that never come and ends as an error after `CHECKS_TIMEOUT`. Only allow-list a repo once it has them.
+Its PRs are reviewed by the factory itself, with no token in that repo (`factory/qa/README.md`, "Gating another
+repo"). Run `factory/qa/protect.sh owner/name` once so the statuses it posts are required.
 
 ## Building a new app
 
@@ -124,14 +124,14 @@ BODY='{"task": "A habit tracker for one person, with a weekly summary", "repo": 
 ```
 
 The name must be under `FACTORY_NEW_REPO_OWNER` (it need not be in `FACTORY_REPOS`). `factory/qa/create.sh` creates the
-repo with one commit on `main`, the gate's caller pinned to this repo's current main, and requires the three lanes
-with `protect.sh`. That commit is the one direct push to a base branch the factory makes: an empty repo has no base to
-open a PR against. A creation that stopped part-way (created but empty, or holding only that commit, say after a
-restart or a failed `protect.sh`) is finished when the same trigger is sent again; a repo with any other history is
-refused and left alone. On the free plan a private repo stops at `protect.sh` with GitHub's reason. The builder then follows `new_app_task.md`, in one PR: the spec
-(`CLAUDE.md`: pinned stack, structure, test strategy, constraints) before any code, `docs/why.md`, the smallest app that
-meets the request with tests, and `.factory/env.md`. Set the repo's `CLAUDE_CODE_OAUTH_TOKEN` secret before its first
-review, and add it to `FACTORY_REPOS` to send it more work.
+repo with one commit on `main`, a README, and requires the three review lanes with `protect.sh`; the factory runs those
+lanes itself, so the repo needs no workflow and no token. That commit is the one direct push to a base branch the
+factory makes: an empty repo has no base to open a PR against. A creation that stopped part-way (created but empty, or
+holding only that commit, say after a restart or a failed `protect.sh`) is finished when the same trigger is sent
+again; a repo with any other history is refused and left alone. On the free plan a private repo stops at `protect.sh`
+with GitHub's reason. The builder then follows `new_app_task.md`, in one PR: the spec (`CLAUDE.md`: pinned stack,
+structure, test strategy, constraints) before any code, `docs/why.md`, the smallest app that meets the request with
+tests, and `.factory/env.md`. Add the repo to `FACTORY_REPOS` to send it more work.
 
 ## Onboarding a repo
 

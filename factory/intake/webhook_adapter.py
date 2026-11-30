@@ -41,7 +41,7 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import dashboard
+from factory.intake import dashboard, reviews
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -59,6 +59,7 @@ FACTORY_ROOT = Path(os.environ.get("FACTORY_ROOT", "/Users/labs/projects/the-fac
 AGENT_CMD = shlex.split(os.environ.get("FACTORY_AGENT_CMD", f"uv run -q --frozen --script {FACTORY_ROOT}/factory/build/run_agent.py"))
 AGENT_TIMEOUT = 1800  # 30-minute cap on a build round; the only hard deadline (the agent's own limit is an idle timeout)
 AGENT_TIMEOUT_GRACE = 30  # seconds a timed-out round's SIGTERM gets before the process group is SIGKILLed
+REVIEW_TIMEOUT = 900  # seconds for one review lane in the sandbox, for a repo other than this one (reviews.py)
 # Repos a trigger may name besides this one: FACTORY_REPOS in .env, comma separated "owner/name". Anything else is a 403.
 ALLOWED_REPOS = {r.strip().lower() for r in os.environ.get("FACTORY_REPOS", "").split(",") if r.strip()}
 REPO_URL = os.environ.get("FACTORY_REPO_URL", "https://github.com/{repo}.git")
@@ -519,13 +520,16 @@ def _scan(workdir: Path, target: Target, report, cmd: list[str]) -> None:
                            + ("" if done.returncode == 2 else ". To go ahead, acknowledge each id in factory/scan-acks.txt"))
 
 
-def _seed_skills(workdir: Path) -> None:
+def _seed_skills(workdir: Path, replace: tuple[str, ...] = ()) -> None:
     """Another repo has none of the factory's skills (poteto-mode, ponytail, ...), so the builder gets copies, kept
-    out of git's view so `git add -A` never commits them. A skill the repo already has wins."""
+    out of git's view so `git add -A` never commits them. A skill the repo already has wins, except those named in
+    `replace`: a reviewer must run the gate's own skill, not one the repo wrote."""
     exclude = workdir / ".git/info/exclude"
     for rel in (".claude/skills", ".claude/agents"):
         for item in (FACTORY_ROOT / rel).iterdir():
             target = workdir / rel / item.name
+            if target.exists() and item.name in replace:
+                shutil.rmtree(target) if target.is_dir() and not target.is_symlink() else target.unlink()
             if target.exists():
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -585,21 +589,19 @@ def _gate_results(pr_url: str, head: str) -> dict[str, str]:
                     raise
                 checks = []
             if checks and all(c["bucket"] != "pending" for c in checks):
-                # Another repo's caller runs the gate as a job named "gate", so its checks read "gate / thermo-nuclear".
-                return {c["name"].rsplit(" / ", 1)[-1]: "fail" if c["bucket"] in ("fail", "cancel") else "pass" for c in checks}
+                return {c["name"]: "fail" if c["bucket"] in ("fail", "cancel") else "pass" for c in checks}
         time.sleep(CHECKS_POLL)
     raise RuntimeError("timed out waiting for checks")
 
 
-def _findings(head: str, failed: list[str], target: Target) -> tuple[str, list[str]]:
+def _findings(head: str, failed: list[str]) -> tuple[str, list[str]]:
     """The reviewers' text for each failed check (its review artifact from the gate, else its failed run's log), and
     the failed checks whose reviewer itself crashed (its review starts with REVIEW_NOT_RUN)."""
-    on = target.gh
-    ci_runs = {r["name"]: r for r in json.loads(_run(GH_BIN, "run", "list", *on, "--commit", head, "--json", "databaseId,name,conclusion", retry=True))}
+    ci_runs = {r["name"]: r for r in json.loads(_run(GH_BIN, "run", "list", "--commit", head, "--json", "databaseId,name,conclusion", retry=True))}
     parts, not_run = [], []
     with tempfile.TemporaryDirectory() as tmp:
         if ci_runs.get(GATE_WORKFLOW, {}).get("conclusion") == "failure":
-            _run(GH_BIN, "run", "download", str(ci_runs[GATE_WORKFLOW]["databaseId"]), "--pattern", REVIEW_ARTIFACT.format(check="*"), "--dir", tmp, *on, retry=True)
+            _run(GH_BIN, "run", "download", str(ci_runs[GATE_WORKFLOW]["databaseId"]), "--pattern", REVIEW_ARTIFACT.format(check="*"), "--dir", tmp, retry=True)
         for check in failed:
             review = Path(tmp) / REVIEW_ARTIFACT.format(check=check) / "review.md"
             if review.exists():
@@ -608,7 +610,7 @@ def _findings(head: str, failed: list[str], target: Target) -> tuple[str, list[s
                 if text.startswith(REVIEW_NOT_RUN):
                     not_run.append(check)
             elif check in ci_runs:
-                parts.append(f"### {check}\n{_run(GH_BIN, 'run', 'view', str(ci_runs[check]['databaseId']), '--log-failed', *on, retry=True)[-LOG_TAIL:]}")
+                parts.append(f"### {check}\n{_run(GH_BIN, 'run', 'view', str(ci_runs[check]['databaseId']), '--log-failed', retry=True)[-LOG_TAIL:]}")
     return "\n\n".join(parts)[-FINDINGS_LIMIT:] or f"Failed checks: {', '.join(failed)}. No review text was available.", not_run
 
 
@@ -638,6 +640,71 @@ def _finish(run_id: str, status: str, **fields) -> None:
     log.info("Run %s %s", run_id, status)
 
 
+def _sandbox(workdir: Path, prompt: str, timeout: int, log) -> Optional[int]:
+    """Run the agent on `workdir` in the sandbox; its exit code, or None if it passed `timeout`. Its own session, so a
+    timeout can SIGTERM/SIGKILL the whole process group, not just this one process."""
+    process = subprocess.Popen([*AGENT_CMD, str(workdir), prompt, str(timeout - 300)], stdout=log, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+    try:
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_containers(workdir)
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=AGENT_TIMEOUT_GRACE)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        return None
+
+
+def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) -> tuple[dict[str, str], str, list[str]]:
+    """The QA gate for another repo, run here so that repo holds no Claude token (roadmap item 2c). Each lane in scope
+    reviews in the sandbox, on a clone of the default branch with the PR as the ref pr-head and the gate's own skills,
+    as qa-gate.yml does. Each result goes to the PR as the commit status `gate / <lane>`, which protect.sh requires, and
+    every review goes into one PR comment once gitleaks has passed it. Returns what _gate does."""
+    changed = _run("git", "diff", "--name-only", f"origin/{target.base}...{head}", cwd=target.hub).splitlines()
+    systems = _run("python3", str(Path(__file__).resolve().parents[2] / "factory/qa/route.py"), f"origin/{target.base}...{head}", cwd=target.hub)
+    plan = _load(run_id).get("plan") or ""
+    results, texts, not_run = {}, {}, []
+    for lane in reviews.LANES:
+        status = ["api", "-X", "POST", f"repos/{target.repo}/statuses/{head}", "-f", f"context=gate / {lane.check}"]
+        if not reviews.in_scope(lane, changed):
+            results[lane.check] = "pass"
+            _run(GH_BIN, *status, "-f", "state=success", "-f", "description=No file in this lane's scope changed", retry=True)
+            continue
+        _run(GH_BIN, *status, "-f", "state=pending", "-f", "description=The factory is reviewing", retry=True)
+        with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", base=target.base, target=target) as workdir, \
+                open(LOG_DIR / f"{run_id}.log", "a") as lf:
+            _run("git", "fetch", "--quiet", "origin", f"{branch}:pr-head", cwd=workdir, retry=True)
+            _seed_skills(workdir, replace=reviews.SKILLS)
+            lf.write(f"===== review {lane.check} =====\n")
+            lf.flush()
+            _sandbox(workdir, reviews.prompt(lane, f"origin/{target.base}", plan, systems), REVIEW_TIMEOUT, lf)
+            text = _read_note(workdir, reviews.REVIEW_FILE)  # "" when missing or leaking a secret
+        result = reviews.verdict(text)
+        if result is None:
+            not_run.append(lane.check)
+            text = f"{REVIEW_NOT_RUN}: the reviewer did not finish with a verdict, so this is not a finding. Rerun the run."
+        results[lane.check], texts[lane.check] = result or "fail", text
+        state = "success" if result == "pass" else "failure" if result else "error"
+        _run(GH_BIN, *status, "-f", f"state={state}", "-f", f"description=The factory's review: {result or 'not run'}", retry=True)
+    if texts:
+        _run(GH_BIN, "pr", "comment", pr_url, "--body", reviews.comment(texts), retry=True)
+    failed = [check for check, result in results.items() if result == "fail"]
+    return results, "\n\n".join(f"### {check}\n{texts[check]}" for check in failed)[-FINDINGS_LIMIT:], not_run
+
+
+def _gate(run_id: str, target: Target, branch: str, head: str, pr_url: str) -> tuple[dict[str, str], str, list[str]]:
+    """Each required check's result for `head`, the reviews of those that failed, and those whose reviewer crashed.
+    This repo's gate is the qa-gate workflow on GitHub; another repo's runs here (_review)."""
+    if target.repo:
+        return _review(run_id, target, branch, head, pr_url)
+    results = _gate_results(pr_url, head)
+    failed = sorted(name for name, result in results.items() if result == "fail")
+    return (results, *_findings(head, failed)) if failed else (results, "", [])
+
+
 def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, target: Target, scans: tuple[list[str], ...]) -> str:
     """One builder round in a fresh sandbox. Returns the head it pushed, or raises AgentFailed or AgentTimedOut."""
     _update(run_id, status="running", attempt=attempt)
@@ -653,23 +720,8 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
         for cmd in scans:
             _scan(workdir, target, lf, cmd)
         _restore_notes(workdir, _load(run_id))
-        # Its own session, so a timeout can SIGTERM/SIGKILL the whole process group, not just this one process.
-        process = subprocess.Popen(
-            [*AGENT_CMD, str(workdir), prompt, str(AGENT_TIMEOUT - 300)],
-            stdout=lf,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-        try:
-            exit_code = process.wait(timeout=AGENT_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            _stop_containers(workdir)
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                process.wait(timeout=AGENT_TIMEOUT_GRACE)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+        exit_code = _sandbox(workdir, prompt, AGENT_TIMEOUT, lf)
+        if exit_code is None:
             _log_action(run_id, "round_finished", attempt=attempt, exit_code=None, timed_out=True, seconds=round(time.time() - started, 1))
             raise AgentTimedOut(attempt)
         _log_action(run_id, "round_finished", attempt=attempt, exit_code=exit_code, seconds=round(time.time() - started, 1))
@@ -728,12 +780,11 @@ def _run_agent(run_id: str, branch: str) -> None:
         for attempt in range(1, MAX_RETRIES + 2):
             _update(run_id, status="qa")
             _set_heartbeat(pipeline_status="qa", build_status="ok", qa_gate_status="waiting")
-            results = _gate_results(pr_url, head)
+            results, findings, not_run = _gate(run_id, target, branch, head, pr_url)
             _log_action(run_id, "gate_result", attempt=attempt, checks=results)
             failed = sorted(name for name, result in results.items() if result == "fail")
             if not failed:
                 return _finish(run_id, "completed")
-            findings, not_run = _findings(head, failed, target)
             # A reviewer that crashed found nothing to fix, so a fix round would only feed the builder its error text.
             if sorted(not_run) == failed:
                 return _finish(run_id, "error", error=f"{', '.join(failed)} could not run its review; rerun the failed checks")
