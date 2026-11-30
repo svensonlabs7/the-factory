@@ -11,6 +11,7 @@ publishes the branch. The only secret it receives is CLAUDE_CODE_OAUTH_TOKEN,
 which bills to the Claude plan. Its network reaches only the hosts in egress/allow,
 through a proxy, so that token cannot be sent anywhere else (egress.sh).
 """
+import atexit
 import os
 import subprocess
 import sys
@@ -24,6 +25,24 @@ from openhands.workspace import DockerWorkspace
 SERVER_IMAGE = "ghcr.io/openhands/agent-server@sha256:082368832a7e48087b64da38c7b2cf2442dd7621fde69f8d06ed52283ff136f8"
 SANDBOX_DIR = "/workspace/project"
 PROXY = "http://172.30.0.2:8888"  # factory-egress, set up by egress.sh
+COLIMA_SSH = Path.home() / ".colima/_lima/colima/ssh.config"
+
+
+class SandboxWorkspace(DockerWorkspace):
+    """The sandbox network is --internal (egress.sh), and Docker publishes no port on an internal network, so the SDK's
+    health check and API calls, which go to 127.0.0.1:host_port on this Mac, would never connect. Before the first
+    health check, tunnel that port through the Colima VM, which can reach the container's address on the sandbox
+    network. The tunnel only carries connections in: the container gains no way out. It relies on _wait_for_health and
+    _container_id in the pinned SDK (1.54.0), so check them when that version changes."""
+
+    def _wait_for_health(self, *, timeout: float) -> None:
+        ip = subprocess.run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self._container_id],
+                            capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+        tunnel = subprocess.Popen(["ssh", "-F", str(COLIMA_SSH), "-N", "-o", "ExitOnForwardFailure=yes",
+                                   "-L", f"127.0.0.1:{self.host_port}:{ip}:8000", "lima-colima"])
+        atexit.register(tunnel.terminate)  # a killed run takes it down with its process group
+        super()._wait_for_health(timeout=timeout)
+
 
 # The Docker VM mounts only the home directory, so <workdir> must live under it.
 workdir, prompt, timeout = sys.argv[1:]
@@ -34,7 +53,7 @@ os.environ.update(HTTPS_PROXY=PROXY, HTTP_PROXY=PROXY, NO_PROXY="localhost,127.0
 # acp_prompt_timeout is an idle limit that every progress event resets, so it ends a silent agent, not a long one.
 # The adapter's AGENT_TIMEOUT is the only deadline on a round.
 agent = ACPAgent(acp_command=["claude-agent-acp"], acp_prompt_timeout=float(timeout))
-with DockerWorkspace(
+with SandboxWorkspace(
     server_image=SERVER_IMAGE,
     platform="linux/arm64",
     working_dir=SANDBOX_DIR,
