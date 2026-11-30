@@ -20,7 +20,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if empty=$(gh repo view "$repo" --json isEmpty --jq .isEmpty 2>/dev/null); then
   if [ "$empty" = false ]; then  # created before: go on only if it holds nothing but the gate's commit
-    git clone -q "$remote" "$work/existing"
+    git clone -q --depth 2 "$remote" "$work/existing"  # enough to tell one commit from more
     if [ "$(git -C "$work/existing" rev-list --count HEAD)" != 1 ] || [ "$(git -C "$work/existing" ls-tree -r --name-only HEAD)" != .github/workflows/qa-gate.yml ]; then
       echo "create: $repo already exists with its own history; leaving it alone" >&2
       exit 1

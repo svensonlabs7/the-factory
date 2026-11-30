@@ -498,11 +498,14 @@ class Work(NamedTuple):
     onboarding: bool = False
 
 
-def _work(target: Target, request: str) -> Work:
-    """A repo the factory has not worked in is onboarded first (onboard_task.md, plus the model pass), with the request
-    as context. One whose ENV_PROOF does not start with "Status: pass" is not built for. This repo is always ready."""
+def _work(target: Target, request: str, new: bool = False) -> Work:
+    """Three kinds of run. A new app is built spec first (new_app_task.md). A repo the factory has not worked in is
+    onboarded first (onboard_task.md, plus the model pass), with the request as context. Otherwise the request is
+    built, but not for a repo whose ENV_PROOF does not start with "Status: pass". This repo is always ready."""
     if target.repo is None:
         return Work(request, (SCAN_CMD,))
+    if new:
+        return Work(NEW_APP_TASK.format(title=_first_line(request)[:60], request=request), (SCAN_CMD,))
     _run("git", "fetch", "--quiet", "origin", target.base, cwd=target.hub, retry=True)
     if not _run("git", "ls-tree", "--name-only", f"origin/{target.base}", "--", ENV_PROOF, cwd=target.hub):  # no proof yet
         return Work(ONBOARD_TASK.format(request=request), (SCAN_CMD, AGENT_CHECK_CMD), onboarding=True)
@@ -726,13 +729,9 @@ def _run_agent(run_id: str, branch: str) -> None:
         if problems := _problems():
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
         if run.get("new"):
-            # Create the repo, or finish one whose creation stopped part-way, then build the app spec first.
-            _run(*CREATE_CMD, run["repo"], NEW_REPO_VISIBILITY)
-            target = _target(repo)
-            work = Work(NEW_APP_TASK.format(title=_first_line(request)[:60], request=request), (SCAN_CMD,))
-        else:
-            target = _target(repo)
-            work = _work(target, request)
+            _run(*CREATE_CMD, run["repo"], NEW_REPO_VISIBILITY)  # create, or finish a creation that stopped part-way
+        target = _target(repo)
+        work = _work(target, request, new=bool(run.get("new")))
         task = work.task  # what this run builds; for an onboarding run, the request is sent again once its PR merges
         _update(run_id, task=task, request=request, onboarding=work.onboarding)
         head = _build_round(run_id, 0, _build_prompt(task, branch, run_id), branch, f"origin/{target.base}", target, work.scans)
@@ -824,6 +823,14 @@ def _log_rejection(request: Request, reason: str, counts: bool) -> None:
 # Routes
 # ---------------------------------------------------------------------------
 
+def _repo_allowed(repo: Optional[str], new: bool) -> bool:
+    """A new repo only under NEW_REPO_OWNER, which is off when empty. Any other repo only from the allowlist, and this
+    repo (None) always."""
+    if new:
+        return bool(repo and NEW_REPO_OWNER and repo.split("/")[0] == NEW_REPO_OWNER)
+    return repo is None or repo in ALLOWED_REPOS
+
+
 @app.post("/trigger", status_code=202)
 async def trigger(request: Request):
     body = await request.body()
@@ -838,9 +845,7 @@ async def trigger(request: Request):
         repo = payload.repo.lower() if payload.repo else None
         if repo == _home_repo():
             repo = None
-        # A new repo only under NEW_REPO_OWNER (empty turns it off); any other repo only from the allowlist.
-        allowed = bool(repo and NEW_REPO_OWNER and repo.split("/")[0] == NEW_REPO_OWNER) if payload.new else (not repo or repo in ALLOWED_REPOS)
-        if not allowed:
+        if not _repo_allowed(repo, payload.new):
             raise HTTPException(status_code=403, detail="repo not allowed")
     except HTTPException as exc:
         # A 422's detail echoes the rejected input, so it is logged as a fixed string.
