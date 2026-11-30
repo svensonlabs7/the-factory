@@ -6,10 +6,12 @@ import sys
 import pytest
 import yaml
 
+from factory.intake import reviews
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCOPE = ROOT / "factory/qa/scope.sh"
 JOB = yaml.safe_load((ROOT / ".github/workflows/qa-gate.yml").read_text())["jobs"]["review"]
-LANES = {lane["check"]: lane for lane in JOB["strategy"]["matrix"]["include"]}
+LANES = {lane.check: lane for lane in reviews.LANES}
 
 
 @pytest.fixture
@@ -39,7 +41,7 @@ def scope(cwd, regex, rng="main...head"):
     return subprocess.run([SCOPE, regex, rng], cwd=cwd, capture_output=True, text=True)
 
 
-UX_PATHS = LANES["ux-laws"]["paths"]
+UX_PATHS = LANES["ux-laws"].paths
 
 
 @pytest.mark.parametrize("changed, out", [
@@ -73,13 +75,22 @@ def test_scope_bad_regex_fails_instead_of_skipping(repo):
 
 
 def test_lanes():
-    assert {name: {k: v for k, v in lane.items() if k != "paths"} for name, lane in LANES.items()} == {
-        "thermo-nuclear": {"check": "thermo-nuclear", "skill": "/thermo-nuclear-code-quality-review", "model": "opus",
-                           "systems": True, "plan": True},
-        "ponytail-review": {"check": "ponytail-review", "skill": "/ponytail-review", "model": "sonnet"},
-        "ux-laws": {"check": "ux-laws", "skill": "/ux-laws", "model": "sonnet"},
+    assert JOB["strategy"]["matrix"]["check"] == list(LANES)  # the workflow fans out over reviews.py's lanes
+    assert {name: (lane.skill, lane.model, lane.systems) for name, lane in LANES.items()} == {
+        "thermo-nuclear": ("/thermo-nuclear-code-quality-review", "opus", True),
+        "ponytail-review": ("/ponytail-review", "sonnet", False),
+        "ux-laws": ("/ux-laws", "sonnet", False),
     }
-    assert [name for name, lane in LANES.items() if "paths" in lane] == ["ux-laws"]
+    assert [name for name, lane in LANES.items() if lane.paths] == ["ux-laws"]
+
+
+@pytest.mark.parametrize("check", ["thermo-nuclear", "ux-laws"])
+def test_the_lane_step_gives_the_gate_its_lane_from_reviews_py(check):
+    step = next(s for s in JOB["steps"] if s.get("name") == "Lane")
+    out = subprocess.run(["bash", "-c", step["run"].replace("${{ matrix.check }}", check).replace('>> "$GITHUB_OUTPUT"', "")],
+                         cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    lane = LANES[check]
+    assert out == f"skill={lane.skill}\nmodel={lane.model}\npaths={lane.paths or ''}\nsystems={str(lane.systems).lower()}\n"
 
 
 def test_no_step_branches_on_the_lane_name():
@@ -96,18 +107,18 @@ def test_skipped_lane_writes_a_passing_review(tmp_path):
     skip = next(step for step in JOB["steps"] if step.get("name") == "Skip the review")
     subprocess.run(["bash", "-ec", skip["run"]], env={"RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"},
                    check=True)
-    gate = next(line for line in next(step for step in JOB["steps"] if step.get("name") == "Review")["run"].splitlines() if line.lstrip().startswith("grep -E"))
-    assert subprocess.run(["bash", "-o", "pipefail", "-c", gate], env={"RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"}).returncode == 0
+    gate = next(line for line in next(step for step in JOB["steps"] if step.get("name") == "Review")["run"].splitlines() if "reviews verdict" in line)
+    assert subprocess.run(["bash", "-o", "pipefail", "-c", gate], cwd=ROOT, env={"RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"}).returncode == 0
 
 
 def test_only_the_systems_lane_routes_and_its_review_receives_the_checks():
     steps = {step.get("name"): step for step in JOB["steps"]}
-    assert [name for name, lane in LANES.items() if lane.get("systems")] == ["thermo-nuclear"]
+    assert [name for name, lane in LANES.items() if lane.systems] == ["thermo-nuclear"]
     route = steps["Route the systems checks"]
-    assert route["if"] == "steps.scope.outputs.run == 'true' && matrix.systems"
+    assert route["if"] == "steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'"
     assert 'factory/qa/route.py "origin/${{ github.base_ref }}...pr-head"' in route["run"]
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in str(route)
-    assert "${systems:+" in steps["Review"]["run"]
+    assert '"$RUNNER_TEMP/systems.md"' in steps["Review"]["run"]  # handed to reviews.py's prompt
 
 
 _spec = importlib.util.spec_from_file_location("rules", ROOT / "factory/qa/rules.py")
@@ -167,9 +178,9 @@ def test_a_crashing_reviewer_gets_one_retry_then_is_marked_not_run(tmp_path, fai
     (tmp_path / "bin/claude").write_text(STUB_CLAUDE)
     (tmp_path / "bin/claude").chmod(0o755)
     run = next(step for step in JOB["steps"] if step.get("name") == "Review")["run"]
-    run = run.replace("${{ matrix.skill }}", "/x").replace("${{ matrix.model }}", "m").replace("${{ github.base_ref }}", "main")
+    run = run.replace("${{ matrix.check }}", "ponytail-review").replace("${{ steps.lane.outputs.model }}", "m").replace("${{ github.base_ref }}", "main")
     env = {"RUNNER_TEMP": str(tmp_path), "PATH": f"{tmp_path}/bin:/usr/bin:/bin", "FAIL_TIMES": str(fail_times), "REVIEW_RETRY_PAUSE": "0"}
-    result = subprocess.run(["bash", "-eo", "pipefail", "-c", "git() { echo abc; }; " + run], env=env, capture_output=True, text=True)
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", "git() { echo abc; }; " + run], cwd=ROOT, env=env, capture_output=True, text=True)
     assert (result.returncode != 0) == bool(code)
     assert (tmp_path / "n").read_text().strip() == str(tries)
     assert text in (tmp_path / "review.md").read_text()
@@ -236,4 +247,4 @@ def test_the_reviewer_is_handed_the_plan_section_of_the_pr_description(tmp_path)
     assert (tmp_path / "plan.md").read_text() == "## Plan\n\ntouch a.py only\n"  # a description edited in the web UI
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": "a person's PR", "PATH": "/usr/bin:/bin"}, check=True)
     assert (tmp_path / "plan.md").read_text() == ""
-    assert LANES["thermo-nuclear"]["plan"] and not LANES["ponytail-review"].get("plan")
+    assert step["if"] == "steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'"
