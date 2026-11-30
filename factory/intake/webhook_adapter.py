@@ -70,6 +70,12 @@ SCAN_TIMEOUT = 400
 # A repo the factory has not worked in gets an onboarding run first (onboard_task.md), whose PR adds this file.
 ENV_PROOF = ".factory/env.md"
 ONBOARD_TASK = (Path(__file__).with_name("onboard_task.md")).read_text()
+# A trigger with "new": true creates the repo first (factory/qa/create.sh, which also finishes a creation that stopped
+# part-way), but only under this owner; empty turns it off.
+NEW_REPO_OWNER = os.environ.get("FACTORY_NEW_REPO_OWNER", "").lower()
+NEW_REPO_VISIBILITY = os.environ.get("FACTORY_NEW_REPO_VISIBILITY", "private")
+CREATE_CMD = shlex.split(os.environ.get("FACTORY_CREATE_CMD", f"{FACTORY_ROOT}/factory/qa/create.sh"))
+NEW_APP_TASK = (Path(__file__).with_name("new_app_task.md")).read_text()
 GH_BIN = os.environ.get("GH_BIN", "gh")
 DOCKER_BIN = os.environ.get("DOCKER_BIN", "docker")
 # A blocked PR gets this many fix rounds, each by a fresh builder, before the run escalates to HEARTBEAT.
@@ -218,6 +224,8 @@ class TriggerPayload(BaseModel):
     branch: Optional[str] = Field(default=None, pattern=r"^factory/[A-Za-z0-9][A-Za-z0-9._/-]*$")
     # The repo to build for, "owner/name"; omitted means this one. Checked against FACTORY_REPOS in /trigger.
     repo: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")
+    # Create `repo` as a new app first. Allowed only under FACTORY_NEW_REPO_OWNER.
+    new: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -336,6 +344,10 @@ def _read_note(workdir: Path, name: str) -> str:
     text = path.read_text(errors="replace")[:NOTE_LIMIT].strip()
     leak = subprocess.run(["gitleaks", "stdin", "--no-banner", "--redact"], input=text, capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
     return "" if leak.returncode else text
+
+
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
 def _restore_notes(workdir: Path, run: dict) -> None:
@@ -486,11 +498,14 @@ class Work(NamedTuple):
     onboarding: bool = False
 
 
-def _work(target: Target, request: str) -> Work:
-    """A repo the factory has not worked in is onboarded first (onboard_task.md, plus the model pass), with the request
-    as context. One whose ENV_PROOF does not start with "Status: pass" is not built for. This repo is always ready."""
+def _work(target: Target, request: str, new: bool = False) -> Work:
+    """Three kinds of run. A new app is built spec first (new_app_task.md). A repo the factory has not worked in is
+    onboarded first (onboard_task.md, plus the model pass), with the request as context. Otherwise the request is
+    built, but not for a repo whose ENV_PROOF does not start with "Status: pass". This repo is always ready."""
     if target.repo is None:
         return Work(request, (SCAN_CMD,))
+    if new:
+        return Work(NEW_APP_TASK.format(title=_first_line(request)[:60], request=request), (SCAN_CMD,))
     _run("git", "fetch", "--quiet", "origin", target.base, cwd=target.hub, retry=True)
     if not _run("git", "ls-tree", "--name-only", f"origin/{target.base}", "--", ENV_PROOF, cwd=target.hub):  # no proof yet
         return Work(ONBOARD_TASK.format(request=request), (SCAN_CMD, AGENT_CHECK_CMD), onboarding=True)
@@ -713,13 +728,15 @@ def _run_agent(run_id: str, branch: str) -> None:
         # Fail before the build spends plan usage on work that could not be pushed or turned into a PR.
         if problems := _problems():
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
+        if run.get("new"):
+            _run(*CREATE_CMD, run["repo"], NEW_REPO_VISIBILITY)  # create, or finish a creation that stopped part-way
         target = _target(repo)
-        work = _work(target, request)
+        work = _work(target, request, new=bool(run.get("new")))
         task = work.task  # what this run builds; for an onboarding run, the request is sent again once its PR merges
         _update(run_id, task=task, request=request, onboarding=work.onboarding)
         head = _build_round(run_id, 0, _build_prompt(task, branch, run_id), branch, f"origin/{target.base}", target, work.scans)
         body = _pr_body(_load(run_id))
-        title = next((line.strip() for line in task.splitlines() if line.strip()), branch)[:72]
+        title = (_first_line(task) or branch)[:72]
         pr_url = _run(GH_BIN, "pr", "create", *target.gh, "--head", branch, "--base", target.base, "--title", title, "--body", body)
         _update(run_id, pr_url=pr_url)
         _log_action(run_id, "pr_opened", url=pr_url)
@@ -806,6 +823,14 @@ def _log_rejection(request: Request, reason: str, counts: bool) -> None:
 # Routes
 # ---------------------------------------------------------------------------
 
+def _repo_allowed(repo: Optional[str], new: bool) -> bool:
+    """A new repo only under NEW_REPO_OWNER, which is off when empty. Any other repo only from the allowlist, and this
+    repo (None) always."""
+    if new:
+        return bool(repo and NEW_REPO_OWNER and repo.split("/")[0] == NEW_REPO_OWNER)
+    return repo is None or repo in ALLOWED_REPOS
+
+
 @app.post("/trigger", status_code=202)
 async def trigger(request: Request):
     body = await request.body()
@@ -820,7 +845,7 @@ async def trigger(request: Request):
         repo = payload.repo.lower() if payload.repo else None
         if repo == _home_repo():
             repo = None
-        if repo and repo not in ALLOWED_REPOS:
+        if not _repo_allowed(repo, payload.new):
             raise HTTPException(status_code=403, detail="repo not allowed")
     except HTTPException as exc:
         # A 422's detail echoes the rejected input, so it is logged as a fixed string.
@@ -829,7 +854,7 @@ async def trigger(request: Request):
 
     run_id = str(uuid.uuid4())[:8]
     branch = payload.branch or f"factory/{run_id}"
-    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo)
+    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new)
     _log_action(run_id, "queued")
 
     log.info("Queued run %s: branch=%s", run_id, branch)
