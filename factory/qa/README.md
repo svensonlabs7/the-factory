@@ -35,9 +35,19 @@ every review, after gitleaks. To make the statuses required, once per repo:
 factory/qa/protect.sh owner/name     # requires gate / <lane> on its default branch, for admins too
 ```
 
+`factory/intake/reviews.py` is the gate's one definition: its lanes (skill, model, scope), the reviewer's prompt and the
+verdict rule. `qa-gate.yml` reads them from it for this repo's PRs, and the adapter runs them for other repos'. Every
+lane ends with a final status, even one that raised or passed its 15-minute limit (`error`, and the run ends asking for
+a rerun rather than spending a fix round), so a required check is never left pending. Lanes run one at a time, because
+the sandbox VM is sized for one agent. In the sandbox the reviewer is not limited to read-only tools as in CI: the
+sandbox contains it, and its clone is thrown away.
+
 Only the factory's own PRs are reviewed there: a person's PR in that repo gets no statuses, so protection blocks it
 until the factory is told about it. Its own tests are not part of this gate; the onboarding step records the commands.
-A test keeps `reviews.LANES` in step with this workflow's matrix.
+
+**A repo attached before item 2c** has `.github/workflows/qa-gate.yml`, a caller pinned to an old commit of this repo,
+and maybe a `CLAUDE_CODE_OAUTH_TOKEN` secret. Delete both: the caller's checks share the `gate / <lane>` names with
+the statuses the factory now posts, and the old caller fails without the token.
 
 ## Scanning a repo before building in it
 

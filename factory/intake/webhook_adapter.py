@@ -59,7 +59,6 @@ FACTORY_ROOT = Path(os.environ.get("FACTORY_ROOT", "/Users/labs/projects/the-fac
 AGENT_CMD = shlex.split(os.environ.get("FACTORY_AGENT_CMD", f"uv run -q --frozen --script {FACTORY_ROOT}/factory/build/run_agent.py"))
 AGENT_TIMEOUT = 1800  # 30-minute cap on a build round; the only hard deadline (the agent's own limit is an idle timeout)
 AGENT_TIMEOUT_GRACE = 30  # seconds a timed-out round's SIGTERM gets before the process group is SIGKILLed
-REVIEW_TIMEOUT = 900  # seconds for one review lane in the sandbox, for a repo other than this one (reviews.py)
 # Repos a trigger may name besides this one: FACTORY_REPOS in .env, comma separated "owner/name". Anything else is a 403.
 ALLOWED_REPOS = {r.strip().lower() for r in os.environ.get("FACTORY_REPOS", "").split(",") if r.strip()}
 REPO_URL = os.environ.get("FACTORY_REPO_URL", "https://github.com/{repo}.git")
@@ -98,7 +97,7 @@ LOG_TAIL = 4000  # characters of a failed run's log kept as findings
 # Contract with .github/workflows/qa-gate.yml: its workflow name, and the artifact each lane uploads.
 GATE_WORKFLOW = "qa-gate"
 REVIEW_ARTIFACT = "review-{check}"
-REVIEW_NOT_RUN = "REVIEW-NOT-RUN"  # what the gate writes when the reviewer itself failed (qa-gate.yml)
+REVIEW_NOT_RUN = reviews.REVIEW_NOT_RUN  # what a review says when its reviewer failed (qa-gate.yml and reviews.gate)
 LOG_DIR = FACTORY_ROOT / ".factory-logs"
 MAX_PENDING = 5  # /trigger answers 429 while this many runs are queued, running or in QA
 MAX_RUNS_PER_DAY = 30  # ... or once this many were queued in the last 24 hours
@@ -539,13 +538,13 @@ def _seed_skills(workdir: Path, replace: tuple[str, ...] = ()) -> None:
 
 
 @contextmanager
-def _checkout(name: str, branch: str, base: str, target: Target):
+def _checkout(name: str, branch: str, base: str, target: Target, replace: tuple[str, ...] = ()):
     """A private clone for the sandbox, so it never sees the checkout the service runs from."""
     workdir = RUNS_DIR / name
     _run("git", "clone", "--quiet", "--branch", base, _run("git", "remote", "get-url", "origin", cwd=target.hub), str(workdir))
     _run("git", "checkout", "-B", branch, cwd=workdir)
     if target.repo:
-        _seed_skills(workdir)
+        _seed_skills(workdir, replace)
     for key in ("user.name", "user.email"):
         _run("git", "config", key, _run("git", "config", key), cwd=workdir)
     try:
@@ -640,11 +639,11 @@ def _finish(run_id: str, status: str, **fields) -> None:
     log.info("Run %s %s", run_id, status)
 
 
-def _sandbox(workdir: Path, prompt: str, timeout: int, log) -> Optional[int]:
-    """Run the agent on `workdir` in the sandbox; its exit code, or None if it passed `timeout`. Its own session, so a
-    timeout can SIGTERM/SIGKILL the whole process group, not just this one process."""
-    process = subprocess.Popen([*AGENT_CMD, str(workdir), prompt, str(timeout - 300)], stdout=log, stderr=subprocess.STDOUT,
-                               start_new_session=True)
+def _sandbox(workdir: Path, prompt: str, timeout: int, log, model: str = "") -> Optional[int]:
+    """Run the agent on `workdir` in the sandbox, with `model` if given; its exit code, or None if it passed `timeout`.
+    Its own session, so a timeout can SIGTERM/SIGKILL the whole process group, not just this one process."""
+    process = subprocess.Popen([*AGENT_CMD, str(workdir), prompt, str(timeout - 300), *([model] if model else [])], stdout=log,
+                               stderr=subprocess.STDOUT, start_new_session=True)
     try:
         return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -659,36 +658,32 @@ def _sandbox(workdir: Path, prompt: str, timeout: int, log) -> Optional[int]:
 
 
 def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) -> tuple[dict[str, str], str, list[str]]:
-    """The QA gate for another repo, run here so that repo holds no Claude token (roadmap item 2c). Each lane in scope
-    reviews in the sandbox, on a clone of the default branch with the PR as the ref pr-head and the gate's own skills,
-    as qa-gate.yml does. Each result goes to the PR as the commit status `gate / <lane>`, which protect.sh requires, and
-    every review goes into one PR comment once gitleaks has passed it. Returns what _gate does."""
+    """The QA gate for another repo, run here so that repo holds no Claude token (roadmap item 2c; reviews.gate does the
+    lanes and their statuses). Each lane reviews in the sandbox, on a clone of the default branch with the PR as the ref
+    pr-head and the gate's own skills, as qa-gate.yml does, and with its own model. The sandbox contains the reviewer,
+    so it is not limited to read-only tools as in CI. Results go to the PR as the commit status `gate / <lane>`, which
+    protect.sh requires, and every review into one PR comment once gitleaks has passed it. Returns what _gate does."""
     changed = _run("git", "diff", "--name-only", f"origin/{target.base}...{head}", cwd=target.hub).splitlines()
     systems = _run("python3", str(Path(__file__).resolve().parents[2] / "factory/qa/route.py"), f"origin/{target.base}...{head}", cwd=target.hub)
     plan = _load(run_id).get("plan") or ""
-    results, texts, not_run = {}, {}, []
-    for lane in reviews.LANES:
-        status = ["api", "-X", "POST", f"repos/{target.repo}/statuses/{head}", "-f", f"context=gate / {lane.check}"]
-        if not reviews.in_scope(lane, changed):
-            results[lane.check] = "pass"
-            _run(GH_BIN, *status, "-f", "state=success", "-f", "description=No file in this lane's scope changed", retry=True)
-            continue
-        _run(GH_BIN, *status, "-f", "state=pending", "-f", "description=The factory is reviewing", retry=True)
-        with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", base=target.base, target=target) as workdir, \
+
+    def run_lane(lane: reviews.Lane) -> Optional[str]:
+        with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target, replace=reviews.SKILLS) as workdir, \
                 open(LOG_DIR / f"{run_id}.log", "a") as lf:
             _run("git", "fetch", "--quiet", "origin", f"{branch}:pr-head", cwd=workdir, retry=True)
-            _seed_skills(workdir, replace=reviews.SKILLS)
             lf.write(f"===== review {lane.check} =====\n")
             lf.flush()
-            _sandbox(workdir, reviews.prompt(lane, f"origin/{target.base}", plan, systems), REVIEW_TIMEOUT, lf)
-            text = _read_note(workdir, reviews.REVIEW_FILE)  # "" when missing or leaking a secret
-        result = reviews.verdict(text)
-        if result is None:
-            not_run.append(lane.check)
-            text = f"{REVIEW_NOT_RUN}: the reviewer did not finish with a verdict, so this is not a finding. Rerun the run."
-        results[lane.check], texts[lane.check] = result or "fail", text
-        state = "success" if result == "pass" else "failure" if result else "error"
-        _run(GH_BIN, *status, "-f", f"state={state}", "-f", f"description=The factory's review: {result or 'not run'}", retry=True)
+            prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}")
+            if _sandbox(workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model) is None:
+                _log_action(run_id, "review_timed_out", lane=lane.check)
+                return None
+            return _read_note(workdir, reviews.REVIEW_FILE)  # "" when missing or leaking a secret: no verdict
+
+    def post(lane: reviews.Lane, state: str, description: str) -> None:
+        _run(GH_BIN, "api", "-X", "POST", f"repos/{target.repo}/statuses/{head}", "-f", f"context=gate / {lane.check}",
+             "-f", f"state={state}", "-f", f"description={description}", retry=True)
+
+    results, texts, not_run = reviews.gate(changed, run_lane, post)
     if texts:
         _run(GH_BIN, "pr", "comment", pr_url, "--body", reviews.comment(texts), retry=True)
     failed = [check for check, result in results.items() if result == "fail"]

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Usage: factory/qa/protect.sh owner/name
 # Requires the gate's three lanes on that repo's default branch, up to date, for everyone including admins, so
-# nothing merges except through a PR that passed them. Run it after attach.sh's PR is merged: the checks must
-# exist before they can be required. Add the repo's own test check with `gh api` if it has one.
+# nothing merges except through a PR that passed them. For another repo the factory posts these as commit statuses
+# (factory/intake/reviews.py). Add a repo's own test check with `gh api` if it has one.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 repo=${1:?usage: protect.sh owner/name}

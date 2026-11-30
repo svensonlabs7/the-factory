@@ -12,7 +12,6 @@ from factory.intake import reviews
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 GATE = yaml.safe_load((ROOT / ".github/workflows/qa-gate.yml").read_text())
 JOB = GATE["jobs"]["review"]
-LANES = [lane["check"] for lane in JOB["strategy"]["matrix"]["include"]]
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
 
 
@@ -24,16 +23,11 @@ def fake_gh(tmp_path, body):
     return {**ENV, "PATH": f"{bin_dir}:{ENV['PATH']}", "STATE": str(tmp_path)}
 
 
-def test_the_lanes_the_factory_runs_for_other_repos_match_the_gates_and_protect_requires_them():
-    by_check = {lane["check"]: lane for lane in JOB["strategy"]["matrix"]["include"]}
-    assert [lane.check for lane in reviews.LANES] == list(by_check)
-    for lane in reviews.LANES:
-        assert (lane.skill, lane.paths, lane.systems) == (by_check[lane.check]["skill"], by_check[lane.check].get("paths"),
-                                                         bool(by_check[lane.check].get("systems")))
-    assert set(reviews.SKILLS) == {lane.skill.lstrip("/") for lane in reviews.LANES}
+def test_protect_requires_the_statuses_the_factory_posts_for_each_lane():
     protect = (ROOT / "factory/qa/protect.sh").read_text()
     contexts = json.loads(re.search(r"<<'JSON'.*?\n(.*?)\nJSON", protect, re.S)[1])["required_status_checks"]["contexts"]
-    assert contexts == [f"gate / {lane.check}" for lane in reviews.LANES]  # the statuses the factory posts
+    assert contexts == [f"gate / {lane.check}" for lane in reviews.LANES]
+    assert set(reviews.SKILLS) == {lane.skill.lstrip("/") for lane in reviews.LANES}
 
 
 @pytest.mark.parametrize("review, result", [("Fine.\n**PASS**\n", "pass"), ("Bad.\nBLOCK\n", "fail"),
@@ -115,3 +109,30 @@ def test_create_finishes_a_creation_that_stopped_part_way_and_refuses_a_repo_wit
         subprocess.run(["git", *args], cwd=seed, check=True, env=ENV, capture_output=True)
     refused = create(tmp_path, "acme/fresh")
     assert refused.returncode == 1 and "already exists with its own history" in refused.stderr
+
+
+def test_the_lane_loop_gives_every_lane_a_final_status_even_when_one_breaks_or_times_out():
+    posted = []
+    outcomes = {"thermo-nuclear": RuntimeError("fetch failed"), "ponytail-review": None}
+
+    def run_lane(lane):
+        outcome = outcomes[lane.check]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    results, texts, not_run = reviews.gate(["app.py"], run_lane, lambda lane, state, why: posted.append((lane.check, state, why)))
+    finals = {check: state for check, state, _ in posted if state != "pending"}
+    assert finals == {"thermo-nuclear": "error", "ponytail-review": "error", "ux-laws": "success"}  # none left pending
+    assert not_run == ["thermo-nuclear", "ponytail-review"] and results["ux-laws"] == "pass"  # ux-laws: no UI file changed
+    assert "could not run (RuntimeError)" in texts["thermo-nuclear"] and "passed the 15-minute limit" in texts["ponytail-review"]
+    assert all(text.startswith(reviews.REVIEW_NOT_RUN) for text in texts.values())
+
+
+@pytest.mark.parametrize("review, final, result", [("Fine.\n**PASS**", "success", "pass"), ("Two bugs.\n**BLOCK**", "failure", "fail"),
+                                                   ("", "error", "fail")])
+def test_a_lane_maps_its_verdict_to_its_status(review, final, result):
+    posted = []
+    results, _, not_run = reviews.gate(["ui/page.tsx"], lambda lane: review, lambda lane, state, why: posted.append((lane.check, state)))
+    assert [state for check, state in posted if check == "ux-laws"] == ["pending", final]  # in scope: a UI file changed
+    assert results["ux-laws"] == result and (not_run == list(results)) == (final == "error")
