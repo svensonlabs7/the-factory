@@ -41,7 +41,7 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake.usage_limit import _usage_limit_wait
+from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
 # Config
@@ -360,6 +360,9 @@ def _publish_notes(run_id: str, workdir: Path) -> None:
     shows an older round's) and, once the PR exists, put it in the description before the push, so the gate's run
     for the new head sees it. Round 0's description is written by _run_agent when it opens the PR."""
     _update(run_id, **{name: _read_note(workdir, f"{name}.md") for name in NOTES})
+    # A floorplan map the builder drew (onboarding draws one) stays on this machine; floorplan keeps it out of git.
+    if map_file := _plain_file(workdir, "floorplan/index.html"):
+        shutil.copy(map_file, LOG_DIR / f"{run_id}.map.html")
     run = _load(run_id)
     if run.get("pr_url"):
         _run(GH_BIN, "pr", "edit", run["pr_url"], "--body", _pr_body(run), retry=True)
@@ -489,26 +492,12 @@ def _work(target: Target, request: str) -> Work:
     if target.repo is None:
         return Work(request, (SCAN_CMD,))
     _run("git", "fetch", "--quiet", "origin", target.base, cwd=target.hub, retry=True)
-    try:
-        proof = _run("git", "show", f"origin/{target.base}:{ENV_PROOF}", cwd=target.hub)
-    except RuntimeError:  # no proof yet
+    if not _run("git", "ls-tree", "--name-only", f"origin/{target.base}", "--", ENV_PROOF, cwd=target.hub):  # no proof yet
         return Work(ONBOARD_TASK.format(request=request), (SCAN_CMD, AGENT_CHECK_CMD), onboarding=True)
+    proof = _run("git", "show", f"origin/{target.base}:{ENV_PROOF}", cwd=target.hub)
     if not proof.startswith("Status: pass"):
         raise RuntimeError(f"{ENV_PROOF} on {target.base} says this repo does not build or test here: {proof.splitlines()[0][:200]}")
     return Work(request, (SCAN_CMD,))
-
-
-def _run_group(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
-    """subprocess.run with capture, except that a timeout kills the command's whole process group, so a process it
-    started (npx starts Claude Code) does not outlive it. Raises TimeoutExpired like subprocess.run."""
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    try:
-        out, err = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        raise
-    return subprocess.CompletedProcess(cmd, process.returncode, out, err)
 
 
 def _scan(workdir: Path, target: Target, report, cmd: list[str]) -> None:
@@ -517,7 +506,7 @@ def _scan(workdir: Path, target: Target, report, cmd: list[str]) -> None:
     through the gate, so only a malicious finding stops it. The report goes to the run's log, and to the builder's
     notes, where an onboarding run reads the verdict for the brief."""
     strict = ["--strict"] if target.repo else []
-    done = _run_group([*cmd, str(workdir), "--repo", target.repo or _home_repo() or "-", *strict], SCAN_TIMEOUT)
+    done = subprocess.run([*cmd, str(workdir), "--repo", target.repo or _home_repo() or "-", *strict], capture_output=True, text=True, timeout=SCAN_TIMEOUT)
     report.write(done.stdout)
     (workdir / NOTES_DIR).mkdir(parents=True, exist_ok=True)
     with (workdir / NOTES_DIR / "scan.txt").open("a") as notes:
@@ -687,9 +676,6 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
         if exit_code:
             raise AgentFailed(exit_code, output=log_path.read_text()[start:][-LOG_TAIL:])
         _publish_notes(run_id, workdir)
-        # A floorplan map the builder drew (onboarding draws one) stays on this machine; floorplan keeps it out of git.
-        if map_file := _plain_file(workdir, "floorplan/index.html"):
-            shutil.copy(map_file, LOG_DIR / f"{run_id}.map.html")
         head = _push(branch, workdir, since, target)
         _log_action(run_id, "pushed", head=head)
         return head
@@ -704,7 +690,7 @@ def _build_round(run_id: str, attempt: int, prompt: str, branch: str, since: str
     try:
         return _build(run_id, attempt, prompt, branch, since, target, scans)
     except AgentFailed as exc:
-        paused = _usage_limit_wait(exc.output)
+        paused = usage_limit_wait(exc.output)
         if paused is None:
             raise
         wait, resume = paused

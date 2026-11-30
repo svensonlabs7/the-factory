@@ -1,3 +1,4 @@
+import json
 import pathlib
 import subprocess
 import sys
@@ -15,7 +16,9 @@ def check(tmp_path, files, reply, exit_code=0):
         (repo / name).write_text(text)
     repo.mkdir(exist_ok=True)
     fake = tmp_path / "claude.sh"
-    fake.write_text(f'cat > "{tmp_path}/prompt.txt"\nprintf "%s\\n" "{reply}"\nexit {exit_code}\n')
+    body = json.dumps({"result": reply, "usage": {"input_tokens": 1200, "output_tokens": 40}, "total_cost_usd": 0.004})
+    (tmp_path / "reply.json").write_text(body)
+    fake.write_text(f'cat > "{tmp_path}/prompt.txt"\ncat "{tmp_path}/reply.json"\nexit {exit_code}\n')
     done = subprocess.run([sys.executable, str(SCRIPT), str(repo), "--repo", "acme/app", "--strict"], capture_output=True, text=True,
                           env={"PATH": "/usr/bin:/bin", "AGENT_CHECK_CLAUDE": f"sh {fake}"})
     return done, (tmp_path / "prompt.txt").read_text() if (tmp_path / "prompt.txt").exists() else ""
@@ -28,6 +31,7 @@ def check(tmp_path, files, reply, exit_code=0):
 def test_the_verdict_line_decides_and_the_reasons_are_kept(tmp_path, reply, code, first):
     done, _ = check(tmp_path, {"CLAUDE.md": "Run npm test."}, reply)
     assert done.returncode == code and done.stdout.splitlines()[0] == first and "model: " in done.stdout
+    assert "model: usage input=1200 output=40 cost_usd=0.004" in done.stdout  # measured, not estimated
 
 
 @pytest.mark.parametrize("reply, exit_code", [("I am not sure.", 0), ("VERDICT: safe", 1)])
@@ -63,3 +67,12 @@ def test_a_long_file_is_cut_and_the_whole_prompt_is_capped(tmp_path):
     files = {f"README{i}.md": "x" * 30_000 for i in range(6)}
     _, sent = check(tmp_path, files, "VERDICT: safe")
     assert len(sent) < 90_000 and "more files were left out" in sent
+
+
+def test_output_that_is_not_the_json_reply_is_not_a_pass(tmp_path):
+    fake = tmp_path / "claude.sh"
+    fake.write_text("cat > /dev/null\necho 'VERDICT: safe'\n")  # the right words, but not the --output-format json reply
+    (tmp_path / "repo").mkdir()
+    done = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path / "repo")], capture_output=True, text=True,
+                          env={"PATH": "/usr/bin:/bin", "AGENT_CHECK_CLAUDE": f"sh {fake}"})
+    assert done.returncode == 3

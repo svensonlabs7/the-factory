@@ -120,8 +120,9 @@ said. Before the sandbox starts, the clone gets the free scan (`factory/qa/repo_
 (`factory/qa/agent_check.py`: Claude Code at the gate's pinned version, no tools, `--safe-mode`, run from an empty
 folder) that reads only the files an agent reads first and answers whether they try to make an agent send data out,
 fetch and run remote code, switch off checks, or run code beyond the project's build and test. Malicious ends the
-run; no verdict is "the scan failed to run". It costs one Sonnet call per round of the onboarding run, with at most
-80,000 characters of files (about 20,000 tokens); a repo is onboarded once, in at most 3 rounds. Then the builder follows `onboard_task.md`: it writes `.factory/env.md`
+run; no verdict is "the scan failed to run". It costs one Sonnet call per round of the onboarding run (fix rounds repeat
+it, since the next builder reads what the last wrote), with at most 80,000 characters of files (about 20,000 tokens);
+each call's measured tokens and cost go to the run's log. A repo is onboarded once, in at most 3 rounds. Then the builder follows `onboard_task.md`: it writes `.factory/env.md`
 (the install, build and test commands with their results, first line `Status: pass` or `Status: fail: <why>`), runs
 floorplan, and writes the repo's `CLAUDE.md` as a short brief that starts with the scan's verdict and includes a text
 map. The request is included only as context. The PR goes through the gate like any other, and the HTML map is kept

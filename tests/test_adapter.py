@@ -476,25 +476,25 @@ def test_usage_limit_wait_parses_the_reset_time_and_caps_the_wait(adapter, apost
     now = dt.datetime(2026, 10, 14, 5, 0, tzinfo=dt.timezone.utc)
 
     message = f"You{apostrophe}ve hit your session limit · resets 5:40am (UTC)"
-    wait, resume = module._usage_limit_wait(message, now=now)
+    wait, resume = module.usage_limit_wait(message, now=now)
     assert (wait, resume) == (2400, "05:40")
 
     # Already past 5:40am: the reset is tomorrow, which the 5-hour cap cuts short.
     later = now.replace(hour=6)
-    wait, resume = module._usage_limit_wait(message, now=later)
+    wait, resume = module.usage_limit_wait(message, now=later)
     assert wait == USAGE_LIMIT_MAX_WAIT and resume == "11:00"
 
 
 def test_usage_limit_wait_falls_back_to_the_default_without_a_parseable_reset_time(adapter):
     module, _, _ = adapter
     now = dt.datetime(2026, 10, 14, 5, 0, tzinfo=dt.timezone.utc)
-    wait, resume = module._usage_limit_wait("You have hit your session limit, try again later", now=now)
+    wait, resume = module.usage_limit_wait("You have hit your session limit, try again later", now=now)
     assert (wait, resume) == (USAGE_LIMIT_DEFAULT_WAIT, "05:30")
 
 
 def test_usage_limit_wait_is_none_for_an_unrelated_failure(adapter):
     module, _, _ = adapter
-    assert module._usage_limit_wait("some other crash\ntraceback...") is None
+    assert module.usage_limit_wait("some other crash\ntraceback...") is None
 
 
 def test_run_without_commits_is_an_error(adapter, monkeypatch):
@@ -721,20 +721,6 @@ def test_a_repo_whose_env_proof_failed_is_not_built(foreign_app, tmp_path):
     push_to_foreign(tmp_path, ".factory/env.md", "Status: fail: the tests need a database\n")
     run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
     assert run["status"] == "error" and "does not build or test here: Status: fail: the tests need a database" in run["error"]
-
-
-def test_a_timed_out_command_takes_the_processes_it_started_with_it(adapter, tmp_path):
-    module, _, _ = adapter
-    child = tmp_path / "child.pid"
-    with pytest.raises(subprocess.TimeoutExpired):  # like npx, the command starts a child and waits on it
-        module._run_group(["sh", "-c", f"sleep 30 & echo $! > {child}; wait"], timeout=1)
-    pid = int(child.read_text())
-    for _ in range(50):
-        if subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode:
-            break
-        time.sleep(0.1)
-    else:
-        raise AssertionError(f"the child {pid} outlived the timeout")
 
 
 def test_a_pruned_run_takes_every_file_of_its_own_and_no_other_runs(adapter):

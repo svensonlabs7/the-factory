@@ -11,7 +11,7 @@ USAGE_LIMIT_RE = re.compile(r"session limit|usage limit", re.IGNORECASE)
 RESET_TIME_RE = re.compile(r"resets?\s+(\d{1,2}):(\d{2})\s*([ap]m)\s*\(utc\)", re.IGNORECASE)
 
 
-def _usage_limit_wait(log_tail: str, now: Optional[dt.datetime] = None) -> Optional[tuple[float, str]]:
+def usage_limit_wait(log_tail: str, now: Optional[dt.datetime] = None) -> Optional[tuple[float, str]]:
     """None unless `log_tail` shows the agent hit its Claude plan's usage limit. Else the seconds to wait and
     the resume time ("HH:MM") in UTC: the log's own reset time if it parses one, else USAGE_LIMIT_DEFAULT_WAIT,
     both capped at USAGE_LIMIT_MAX_WAIT."""

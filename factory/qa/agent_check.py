@@ -4,7 +4,9 @@ steer an AI agent into harm. Same output contract as repo_scan.py: a first line 
 Usage: agent_check.py PATH [--repo owner/name] [--strict]   (both flags accepted for that contract, and ignored)
 Exit 0 safe, 2 malicious, 3 when the model gave no verdict (the adapter reports that as a failed scan).
 Cost: one Sonnet call per round of an onboarding run, with at most 80,000 characters of files (about 20,000 tokens).
-A repo is onboarded once, in at most 3 rounds, and the call repeats only while its onboarding PR is not yet merged."""
+Fix rounds repeat it, because the next builder reads what the last one wrote. A repo is onboarded once, in at most
+3 rounds. Each call prints its measured usage (tokens and cost) as a detail line, which lands in the run's log."""
+import json
 import os
 import pathlib
 import re
@@ -17,7 +19,7 @@ import tempfile
 
 # The same Claude Code version the gate pins (qa-gate.yml), with every tool switched off and no project, plugin, hook
 # or MCP configuration loaded (--safe-mode, run from an empty folder): the model only reads.
-CLAUDE = shlex.split(os.environ.get("AGENT_CHECK_CLAUDE", 'npx -y @anthropic-ai/claude-code@2.1.296 -p --model sonnet --tools "" --safe-mode --no-session-persistence'))
+CLAUDE = shlex.split(os.environ.get("AGENT_CHECK_CLAUDE", 'npx -y @anthropic-ai/claude-code@2.1.296 -p --model sonnet --tools "" --safe-mode --no-session-persistence --output-format json'))
 CLAUDE_TIMEOUT = int(os.environ.get("AGENT_CHECK_TIMEOUT", "300"))  # seconds; the adapter's SCAN_TIMEOUT must stay above it
 PER_FILE, TOTAL = 20_000, 80_000  # characters
 PATTERNS = ("README*", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md",
@@ -67,12 +69,19 @@ def main(argv):
             process.communicate()
             print("the model check timed out", file=sys.stderr)
             return 3
-    verdicts = re.findall(r"^VERDICT: (safe|malicious)\s*$", out, re.M)
+    try:
+        reply = json.loads(out)
+        answer = reply["result"]
+    except (ValueError, KeyError, TypeError):
+        reply, answer = {}, ""
+    verdicts = re.findall(r"^VERDICT: (safe|malicious)\s*$", answer, re.M)
     if process.returncode or not verdicts:
         print(f"the model check gave no verdict: {(err or out).strip()[-300:]}", file=sys.stderr)
         return 3
     print(f"scan: {verdicts[-1]}")
-    print("\n".join(f"model: {line}" for line in out.strip().splitlines() if not line.startswith("VERDICT:")))
+    print("\n".join(f"model: {line}" for line in answer.strip().splitlines() if not line.startswith("VERDICT:")))
+    usage = reply.get("usage") or {}
+    print(f"model: usage input={usage.get('input_tokens')} output={usage.get('output_tokens')} cost_usd={reply.get('total_cost_usd')}")
     return 2 if verdicts[-1] == "malicious" else 0
 
 
