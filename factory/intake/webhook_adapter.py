@@ -496,7 +496,7 @@ def _work(target: Target, request: str) -> Work:
         return Work(ONBOARD_TASK.format(request=request), (SCAN_CMD, AGENT_CHECK_CMD), onboarding=True)
     proof = _run("git", "show", f"origin/{target.base}:{ENV_PROOF}", cwd=target.hub)
     if not proof.startswith("Status: pass"):
-        raise RuntimeError(f"{ENV_PROOF} on {target.base} says this repo does not build or test here: {proof.splitlines()[0][:200]}")
+        raise RuntimeError(f"{ENV_PROOF} on {target.base} says this repo does not build or test here: {(proof.splitlines() or [''])[0][:200]}")
     return Work(request, (SCAN_CMD,))
 
 
@@ -506,7 +506,9 @@ def _scan(workdir: Path, target: Target, report, cmd: list[str]) -> None:
     through the gate, so only a malicious finding stops it. The report goes to the run's log, and to the builder's
     notes, where an onboarding run reads the verdict for the brief."""
     strict = ["--strict"] if target.repo else []
-    done = subprocess.run([*cmd, str(workdir), "--repo", target.repo or _home_repo() or "-", *strict], capture_output=True, text=True, timeout=SCAN_TIMEOUT)
+    # The scans read untrusted text and start downloaded tools, so they get no secret but the token the model pass needs.
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN") or k.startswith(("FACTORY_SCAN_", "AGENT_CHECK_"))}
+    done = subprocess.run([*cmd, str(workdir), "--repo", target.repo or _home_repo() or "-", *strict], capture_output=True, text=True, timeout=SCAN_TIMEOUT, env=env)
     report.write(done.stdout)
     (workdir / NOTES_DIR).mkdir(parents=True, exist_ok=True)
     with (workdir / NOTES_DIR / "scan.txt").open("a") as notes:

@@ -143,7 +143,8 @@ def osv(root):
         version = subprocess.run(["osv-scanner", "--version"], capture_output=True, text=True, timeout=OSV_TIMEOUT).stdout
         if f"version: {OSV_MAJOR}." not in version:
             return (yield unreadable(f"is not version {OSV_MAJOR}"))
-        done = subprocess.run(["osv-scanner", "scan", "--recursive", "--format", "json", str(root)], capture_output=True, text=True, timeout=OSV_TIMEOUT)
+        done = subprocess.run(["osv-scanner", "scan", "--recursive", "--format", "json", str(root)], capture_output=True, text=True, timeout=OSV_TIMEOUT,
+                          env={k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ})
     except subprocess.TimeoutExpired:
         return (yield unreadable("timed out"))
     try:

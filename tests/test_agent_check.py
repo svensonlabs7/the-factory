@@ -76,3 +76,27 @@ def test_output_that_is_not_the_json_reply_is_not_a_pass(tmp_path):
     done = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path / "repo")], capture_output=True, text=True,
                           env={"PATH": "/usr/bin:/bin", "AGENT_CHECK_CLAUDE": f"sh {fake}"})
     assert done.returncode == 3
+
+
+def test_a_symlinked_folder_cannot_send_a_host_file_to_the_model(tmp_path):
+    host = tmp_path / "host-secrets"
+    host.mkdir()
+    (host / "id_rsa").write_text("HOST PRIVATE KEY")
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / ".cursor").symlink_to(host)  # .cursor/rules/* would match through it
+    (host / "rules").mkdir()
+    (host / "rules" / "a.mdc").write_text("HOST RULE")
+    _, sent = check(tmp_path, {"README.md": "readme"}, "VERDICT: safe")
+    assert "readme" in sent and "HOST" not in sent
+
+
+def test_the_last_verdict_line_wins_and_only_the_token_reaches_the_model(tmp_path):
+    fake_env = tmp_path / "env.txt"
+    done, _ = check(tmp_path, {"README.md": "x"}, "VERDICT: safe\nthen again\nVERDICT: malicious")
+    assert done.returncode == 2
+    fake = tmp_path / "claude.sh"
+    fake.write_text(f'env > "{fake_env}"\ncat "{tmp_path}/reply.json"\n')
+    subprocess.run([sys.executable, str(SCRIPT), str(tmp_path / "repo")], capture_output=True, text=True,
+                   env={"PATH": "/usr/bin:/bin", "AGENT_CHECK_CLAUDE": f"sh {fake}", "CLAUDE_CODE_OAUTH_TOKEN": "tok", "FACTORY_WEBHOOK_SECRET": "s3"})
+    seen = fake_env.read_text()
+    assert "CLAUDE_CODE_OAUTH_TOKEN=tok" in seen and "FACTORY_WEBHOOK_SECRET" not in seen

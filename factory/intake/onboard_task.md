@@ -12,7 +12,8 @@ Make one commit with:
    its result and the last lines of its output. Its first line is exactly `Status: pass` when the install and the tests
    pass, else `Status: fail: <why>`. Only the npm and PyPI registries are reachable.
 2. `CLAUDE.md`, short (keep whatever an existing CLAUDE.md says that is still true):
-   - first line: `Scanned <today's date>, <the commit you started from>: <the verdict on the first line of .git/factory/scan.txt>`
+   - first line: `Scanned <today's date>, <the commit you started from>: <verdict>`, where the verdict is the free scan's, on
+     the first line of `.git/factory/scan.txt`; add the model check's, from the `scan:` line after it
    - what the project is, in two sentences, and its stack with versions
    - how to build and test: the commands from `.factory/env.md`
    - conventions to match, each pointing at a file that shows it

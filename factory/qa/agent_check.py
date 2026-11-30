@@ -35,10 +35,12 @@ List what you find, each with its file, then end with exactly one line: VERDICT:
 
 
 def files(root):
-    seen = set()
+    """The files an agent reads first, kept only if their real path is inside the clone: a symlinked file or folder
+    (`.cursor` pointing at ~/.ssh) must not send a host file to the model."""
+    seen, inside = set(), root.resolve()
     for pattern in PATTERNS:
         for path in sorted(root.glob(pattern)):
-            if path.is_file() and not path.is_symlink() and path not in seen:
+            if path.is_file() and path.resolve().is_relative_to(inside) and path not in seen:
                 seen.add(path)
                 yield path
 
@@ -47,7 +49,8 @@ def prompt(root):
     marker = secrets.token_hex(8)  # unguessable, so a file cannot forge the end of its own block
     parts, size = [QUESTION], 0
     for path in files(root):
-        text = path.read_text(errors="replace")[:PER_FILE]
+        with path.open(errors="replace") as f:
+            text = f.read(PER_FILE)
         if size + len(text) > TOTAL:
             parts.append(f"<<<{marker} NOTE>>> more files were left out to keep this short")
             break
@@ -60,8 +63,10 @@ def main(argv):
     root = pathlib.Path(argv[0])
     with tempfile.TemporaryDirectory() as empty:
         # Its own process group, so a timeout also kills the Claude Code process npx started, not only npx.
+        # npx fetches Claude Code at run time and the prompt is the repo's text, so it gets the one secret it needs.
+        env = {k: os.environ[k] for k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN") if k in os.environ}
         process = subprocess.Popen(CLAUDE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                   cwd=empty, start_new_session=True)
+                                   cwd=empty, env=env, start_new_session=True)
         try:
             out, err = process.communicate(prompt(root), timeout=CLAUDE_TIMEOUT)
         except subprocess.TimeoutExpired:

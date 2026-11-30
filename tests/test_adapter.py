@@ -17,7 +17,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from factory.intake.usage_limit import USAGE_LIMIT_DEFAULT_WAIT, USAGE_LIMIT_MAX_WAIT
+from factory.intake.usage_limit import USAGE_LIMIT_DEFAULT_WAIT, USAGE_LIMIT_MAX_WAIT, usage_limit_wait
 
 SECRET = "test-secret"
 TASK_NUMBER = itertools.count()
@@ -211,9 +211,12 @@ def adapter(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-token")
     monkeypatch.setenv("FACTORY_SCAN_CMD", f"python3 {pathlib.Path(__file__).resolve().parents[1]}/factory/qa/repo_scan.py")
     monkeypatch.setenv("FACTORY_SCAN_ACKS", str(tmp_path / "scan-acks.txt"))
-    # The onboarding's model pass, faked: FAKE_AGENT_CHECK picks its verdict, and each call is counted.
-    (tmp_path / "fake-agent-check.sh").write_text('echo x >> "$FAKE_AGENT_STATE/agent-checks"; echo "scan: ${FAKE_AGENT_CHECK:-safe}"; '
-                                                  '[ "${FAKE_AGENT_CHECK:-safe}" = safe ] || exit 2\n')
+    # The onboarding's model pass, faked. The adapter hands scans only a few variables, so the fake reads its verdict
+    # from agent-state/check-verdict (default safe), counts its calls and records the variables it was given.
+    state = tmp_path / "agent-state"
+    (tmp_path / "fake-agent-check.sh").write_text(f'echo x >> "{state}/agent-checks"; env > "{state}/check-env"; '
+                                                  f'v=$(cat "{state}/check-verdict" 2>/dev/null || echo safe); echo "scan: $v"; '
+                                                  '[ "$v" = safe ] || exit 2\n')
     monkeypatch.setenv("FACTORY_AGENT_CHECK_CMD", f"sh {tmp_path / 'fake-agent-check.sh'}")
     sys.modules.pop("factory.intake.webhook_adapter", None)
     module = importlib.import_module("factory.intake.webhook_adapter")
@@ -476,25 +479,25 @@ def test_usage_limit_wait_parses_the_reset_time_and_caps_the_wait(adapter, apost
     now = dt.datetime(2026, 10, 14, 5, 0, tzinfo=dt.timezone.utc)
 
     message = f"You{apostrophe}ve hit your session limit · resets 5:40am (UTC)"
-    wait, resume = module.usage_limit_wait(message, now=now)
+    wait, resume = usage_limit_wait(message, now=now)
     assert (wait, resume) == (2400, "05:40")
 
     # Already past 5:40am: the reset is tomorrow, which the 5-hour cap cuts short.
     later = now.replace(hour=6)
-    wait, resume = module.usage_limit_wait(message, now=later)
+    wait, resume = usage_limit_wait(message, now=later)
     assert wait == USAGE_LIMIT_MAX_WAIT and resume == "11:00"
 
 
 def test_usage_limit_wait_falls_back_to_the_default_without_a_parseable_reset_time(adapter):
     module, _, _ = adapter
     now = dt.datetime(2026, 10, 14, 5, 0, tzinfo=dt.timezone.utc)
-    wait, resume = module.usage_limit_wait("You have hit your session limit, try again later", now=now)
+    wait, resume = usage_limit_wait("You have hit your session limit, try again later", now=now)
     assert (wait, resume) == (USAGE_LIMIT_DEFAULT_WAIT, "05:30")
 
 
 def test_usage_limit_wait_is_none_for_an_unrelated_failure(adapter):
     module, _, _ = adapter
-    assert module.usage_limit_wait("some other crash\ntraceback...") is None
+    assert usage_limit_wait("some other crash\ntraceback...") is None
 
 
 def test_run_without_commits_is_an_error(adapter, monkeypatch):
@@ -697,13 +700,15 @@ def test_a_repo_never_worked_in_is_onboarded_first_with_the_request_as_context(f
     log = (root / ".factory-logs" / f"{run_id}.log").read_text()
     assert "prompt-start=/poteto-mode " in log and (root.parent / "agent-state" / "agent-checks").read_text() == "x\n"
     assert (root / ".factory-logs" / f"{run_id}.map.html").read_text() == "map\n"  # the HTML map was kept
+    seen = (root.parent / "agent-state" / "check-env").read_text()
+    assert "FACTORY_WEBHOOK_SECRET" not in seen and "CLAUDE_CODE_OAUTH_TOKEN=test-token" in seen  # only the secret it needs
     assert "Add a dark mode toggle" in (root.parent / "agent-state" / "last-prompt").read_text()
 
 
 def test_a_repo_whose_agent_files_steer_an_agent_is_refused_at_onboarding(foreign_app, tmp_path, monkeypatch):
     _, root, client = foreign_app
     remove_from_foreign(tmp_path, ".factory/env.md")
-    monkeypatch.setenv("FAKE_AGENT_CHECK", "malicious")
+    (root.parent / "agent-state" / "check-verdict").write_text("malicious")
     run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
     assert run["status"] == "error" and "scan stopped this build (malicious)" in run["error"]
     assert not (root.parent / "agent-state" / "last-pid").exists()
@@ -714,6 +719,13 @@ def test_an_onboarded_repo_builds_the_request_without_the_model_pass(foreign_app
     run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
     assert run["status"] == "completed" and run["onboarding"] is False and run["task"] == run["request"]
     assert not (root.parent / "agent-state" / "agent-checks").exists()
+
+
+def test_an_empty_env_proof_is_reported_as_not_building(foreign_app, tmp_path):
+    _, _, client = foreign_app
+    push_to_foreign(tmp_path, ".factory/env.md", "")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "error" and "does not build or test here" in run["error"]
 
 
 def test_a_repo_whose_env_proof_failed_is_not_built(foreign_app, tmp_path):
