@@ -126,6 +126,10 @@ items 4 and 5 against them and fixes what breaks. Until then, the fixtures from 
 Every step below needs a signed trigger, so the operator either sends them or says the loop may sign with the
 webhook secret in `.env`:
 1. Item 1: one ordinary run on this repo; its PR shows `## Guide` and `## Plan`, and the gate cites the plan.
+   **Done 2026-11-30.** The first try (`9215a5a9`) found that no real build had worked since #58 made the sandbox network
+   internal: Docker publishes no port there, so the SDK never saw the server healthy. #94 tunnels that port through the
+   Colima VM. The second try (`922149ed`) built and opened #96, whose description carries the guide and the plan;
+   all six checks passed first time, and thermo-nuclear's review begins "Does the diff match the plan?".
 2. Item 4: add a fork of the named existing app to `FACTORY_REPOS`, protect it, and send it a request (no token in it,
    since 2c). Its onboarding PR has an accurate brief and `env.md`; after merging, resend the request.
 3. Item 5: with the private-repo decision made and `.env` set, send the app idea with `"new": true`.
