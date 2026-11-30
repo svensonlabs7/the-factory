@@ -17,6 +17,8 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from factory.intake.usage_limit import USAGE_LIMIT_DEFAULT_WAIT, USAGE_LIMIT_MAX_WAIT, usage_limit_wait
+
 SECRET = "test-secret"
 TASK_NUMBER = itertools.count()
 GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
@@ -37,6 +39,7 @@ def sign(body: bytes, timestamp=None, secret=SECRET) -> dict:
 
 FAKE_AGENT = """#!/bin/sh
 echo $$ > "$FAKE_AGENT_STATE/last-pid"
+printf '%s' "$2" > "$FAKE_AGENT_STATE/last-prompt"
 [ -n "$FAKE_IGNORE_TERM" ] && trap '' TERM
 cd "$1" || exit 1
 echo "cwd=$PWD branch=$(git branch --show-current)"
@@ -73,6 +76,7 @@ if [ -n "$FAKE_USAGE_LIMIT" ]; then
         exit 1
     fi
 fi
+[ -n "$FAKE_MAP" ] && { mkdir -p floorplan; echo map > floorplan/index.html; }
 if [ "${FAKE_COMMIT:-1}" = 1 ]; then
     echo "change $$ ${FAKE_SECRET:-}" > change.txt
     git add -A
@@ -207,6 +211,13 @@ def adapter(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-token")
     monkeypatch.setenv("FACTORY_SCAN_CMD", f"python3 {pathlib.Path(__file__).resolve().parents[1]}/factory/qa/repo_scan.py")
     monkeypatch.setenv("FACTORY_SCAN_ACKS", str(tmp_path / "scan-acks.txt"))
+    # The onboarding's model pass, faked. The adapter hands scans only a few variables, so the fake reads its verdict
+    # from agent-state/check-verdict (default safe), counts its calls and records the variables it was given.
+    state = tmp_path / "agent-state"
+    (tmp_path / "fake-agent-check.sh").write_text(f'echo x >> "{state}/agent-checks"; env > "{state}/check-env"; '
+                                                  f'v=$(cat "{state}/check-verdict" 2>/dev/null || echo safe); echo "scan: $v"; '
+                                                  '[ "$v" = safe ] || exit 2\n')
+    monkeypatch.setenv("FACTORY_AGENT_CHECK_CMD", f"sh {tmp_path / 'fake-agent-check.sh'}")
     sys.modules.pop("factory.intake.webhook_adapter", None)
     module = importlib.import_module("factory.intake.webhook_adapter")
     monkeypatch.setattr(module, "CHECKS_POLL", 0)
@@ -234,6 +245,8 @@ def foreign(tmp_path, monkeypatch):
     seed = tmp_path / "foreign-seed"
     git(tmp_path, "clone", "-q", str(remote), str(seed))
     (seed / "app.txt").write_text("app")
+    (seed / ".factory").mkdir()
+    (seed / ".factory/env.md").write_text("Status: pass\n")  # onboarded already; the onboarding tests take it away
     git(seed, "add", "-A")
     git(seed, "commit", "-q", "-m", "seed")
     git(seed, "push", "-q", "origin", "HEAD:trunk")
@@ -398,7 +411,7 @@ def test_usage_limit_pauses_then_retries_the_same_round_without_counting_as_a_fi
     run = wait_done(client, trigger(client).json()["run_id"])
 
     assert (run["status"], run["attempt"]) == ("completed", 0)  # the retry did not consume a fix round
-    assert len(sleeps) == 1 and 0 < sleeps[0] <= module.USAGE_LIMIT_MAX_WAIT
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= USAGE_LIMIT_MAX_WAIT
     assert re.search(r"\| \*\*pipeline_status\*\* \| paused: usage limit, resumes \d{2}:\d{2} UTC \|", heartbeats[0])
     log = (root / ".factory-logs" / f"{run['run_id']}.log").read_text()
     assert log.count("===== attempt 0 =====") == 2
@@ -466,25 +479,25 @@ def test_usage_limit_wait_parses_the_reset_time_and_caps_the_wait(adapter, apost
     now = dt.datetime(2026, 10, 14, 5, 0, tzinfo=dt.timezone.utc)
 
     message = f"You{apostrophe}ve hit your session limit · resets 5:40am (UTC)"
-    wait, resume = module._usage_limit_wait(message, now=now)
+    wait, resume = usage_limit_wait(message, now=now)
     assert (wait, resume) == (2400, "05:40")
 
     # Already past 5:40am: the reset is tomorrow, which the 5-hour cap cuts short.
     later = now.replace(hour=6)
-    wait, resume = module._usage_limit_wait(message, now=later)
-    assert wait == module.USAGE_LIMIT_MAX_WAIT and resume == "11:00"
+    wait, resume = usage_limit_wait(message, now=later)
+    assert wait == USAGE_LIMIT_MAX_WAIT and resume == "11:00"
 
 
 def test_usage_limit_wait_falls_back_to_the_default_without_a_parseable_reset_time(adapter):
     module, _, _ = adapter
     now = dt.datetime(2026, 10, 14, 5, 0, tzinfo=dt.timezone.utc)
-    wait, resume = module._usage_limit_wait("You have hit your session limit, try again later", now=now)
-    assert (wait, resume) == (module.USAGE_LIMIT_DEFAULT_WAIT, "05:30")
+    wait, resume = usage_limit_wait("You have hit your session limit, try again later", now=now)
+    assert (wait, resume) == (USAGE_LIMIT_DEFAULT_WAIT, "05:30")
 
 
 def test_usage_limit_wait_is_none_for_an_unrelated_failure(adapter):
     module, _, _ = adapter
-    assert module._usage_limit_wait("some other crash\ntraceback...") is None
+    assert usage_limit_wait("some other crash\ntraceback...") is None
 
 
 def test_run_without_commits_is_an_error(adapter, monkeypatch):
@@ -582,7 +595,7 @@ def test_a_run_for_another_repo_builds_pushes_and_opens_its_pr_there(foreign_app
     # The branch went to the other repo, off its default branch, and not to this one.
     assert git(foreign, "rev-list", "--count", f"trunk..factory/{run_id}") == "1"
     assert f"factory/{run_id}" not in git(root, "ls-remote", "origin")
-    assert set(git(foreign, "ls-tree", "-r", "--name-only", f"factory/{run_id}").split()) == {"app.txt", "change.txt"}  # no seeded skills
+    assert set(git(foreign, "ls-tree", "-r", "--name-only", f"factory/{run_id}").split()) == {"app.txt", ".factory/env.md", "change.txt"}  # no seeded skills
     create = (root.parent / "gh-state" / "create-args").read_text()
     assert "--repo acme/app" in create and "--base trunk" in create
     assert "skills=yes" in (root / ".factory-logs" / f"{run_id}.log").read_text()  # the builder had the factory's skills
@@ -666,6 +679,72 @@ def test_this_repos_own_suspicious_findings_only_warn(adapter, tmp_path):
     run_id = trigger(client).json()["run_id"]
     assert wait_done(client, run_id)["status"] == "completed"
     assert "scan: suspicious" in (root / ".factory-logs" / f"{run_id}.log").read_text()
+
+
+def remove_from_foreign(tmp_path, name):
+    seed = tmp_path / "foreign-seed"
+    git(seed, "rm", "-q", name)
+    git(seed, "commit", "-q", "-m", f"remove {name}")
+    git(seed, "push", "-q", "origin", "HEAD:trunk")
+
+
+def test_a_repo_never_worked_in_is_onboarded_first_with_the_request_as_context(foreign_app, tmp_path, monkeypatch):
+    _, root, client = foreign_app
+    remove_from_foreign(tmp_path, ".factory/env.md")
+    monkeypatch.setenv("FAKE_MAP", "1")
+    run_id = trigger(client, repo="acme/app", task="Add a dark mode toggle").json()["run_id"]
+    run = wait_done(client, run_id)
+    assert run["status"] == "completed" and run["onboarding"] is True
+    assert run["request"] == "Add a dark mode toggle" and run["task"].startswith("Onboard the factory")  # the request is kept to resend
+    assert (root.parent / "gh-state" / "title").read_text() == "Onboard the factory to this repository."
+    log = (root / ".factory-logs" / f"{run_id}.log").read_text()
+    assert "prompt-start=/poteto-mode " in log and (root.parent / "agent-state" / "agent-checks").read_text() == "x\n"
+    assert (root / ".factory-logs" / f"{run_id}.map.html").read_text() == "map\n"  # the HTML map was kept
+    seen = (root.parent / "agent-state" / "check-env").read_text()
+    assert "FACTORY_WEBHOOK_SECRET" not in seen and "CLAUDE_CODE_OAUTH_TOKEN=test-token" in seen  # only the secret it needs
+    assert "Add a dark mode toggle" in (root.parent / "agent-state" / "last-prompt").read_text()
+
+
+def test_a_repo_whose_agent_files_steer_an_agent_is_refused_at_onboarding(foreign_app, tmp_path, monkeypatch):
+    _, root, client = foreign_app
+    remove_from_foreign(tmp_path, ".factory/env.md")
+    (root.parent / "agent-state" / "check-verdict").write_text("malicious")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "error" and "scan stopped this build (malicious)" in run["error"]
+    assert not (root.parent / "agent-state" / "last-pid").exists()
+
+
+def test_an_onboarded_repo_builds_the_request_without_the_model_pass(foreign_app):
+    _, root, client = foreign_app
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "completed" and run["onboarding"] is False and run["task"] == run["request"]
+    assert not (root.parent / "agent-state" / "agent-checks").exists()
+
+
+def test_an_empty_env_proof_is_reported_as_not_building(foreign_app, tmp_path):
+    _, _, client = foreign_app
+    push_to_foreign(tmp_path, ".factory/env.md", "")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "error" and "does not build or test here" in run["error"]
+
+
+def test_a_repo_whose_env_proof_failed_is_not_built(foreign_app, tmp_path):
+    _, _, client = foreign_app
+    push_to_foreign(tmp_path, ".factory/env.md", "Status: fail: the tests need a database\n")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "error" and "does not build or test here: Status: fail: the tests need a database" in run["error"]
+
+
+def test_a_pruned_run_takes_every_file_of_its_own_and_no_other_runs(adapter):
+    module, root, _ = adapter
+    logs = root / ".factory-logs"
+    old = {"status": "completed", "finished_at": 1}
+    (logs / "aaaa1111.meta.json").write_text(json.dumps(old))
+    for suffix in (".log", ".actions.jsonl", ".map.html"):
+        (logs / f"aaaa1111{suffix}").write_text("x")
+    (logs / "aaaa11112.log").write_text("another run's")
+    module._recover()
+    assert sorted(p.name for p in logs.iterdir() if p.name.startswith("aaaa")) == ["aaaa11112.log"]
 
 
 def test_a_run_for_this_repo_does_not_set_a_repo(adapter):

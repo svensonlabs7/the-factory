@@ -12,7 +12,6 @@ Endpoints:
   GET  /command   — the operations dashboard, fed by GET /command/data
 """
 
-import datetime as dt
 import fcntl
 import functools
 import hashlib
@@ -34,13 +33,15 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
+
+from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
 # Config
@@ -60,19 +61,19 @@ AGENT_TIMEOUT_GRACE = 30  # seconds a timed-out round's SIGTERM gets before the 
 # Repos a trigger may name besides this one: FACTORY_REPOS in .env, comma separated "owner/name". Anything else is a 403.
 ALLOWED_REPOS = {r.strip().lower() for r in os.environ.get("FACTORY_REPOS", "").split(",") if r.strip()}
 REPO_URL = os.environ.get("FACTORY_REPO_URL", "https://github.com/{repo}.git")
-# Reads a clone as text before the sandbox runs anything in it (factory/qa/repo_scan.py). The command is overridable
-# only because the tests' FACTORY_ROOT is a temporary clone without it. SCAN_TIMEOUT covers the whole scan, so it must
-# stay above the scanner's own OSV_TIMEOUT.
+# Read a clone before the sandbox runs anything in it: repo_scan.py on every round, and agent_check.py (one model pass)
+# when a repo is onboarded. The commands are overridable only because the tests' FACTORY_ROOT is a temporary clone
+# without them. SCAN_TIMEOUT covers either one, so it must stay above their own OSV_TIMEOUT and CLAUDE_TIMEOUT.
 SCAN_CMD = shlex.split(os.environ.get("FACTORY_SCAN_CMD", f"python3 {FACTORY_ROOT}/factory/qa/repo_scan.py"))
-SCAN_TIMEOUT = 180
+AGENT_CHECK_CMD = shlex.split(os.environ.get("FACTORY_AGENT_CHECK_CMD", f"python3 {FACTORY_ROOT}/factory/qa/agent_check.py"))
+SCAN_TIMEOUT = 400
+# A repo the factory has not worked in gets an onboarding run first (onboard_task.md), whose PR adds this file.
+ENV_PROOF = ".factory/env.md"
+ONBOARD_TASK = (Path(__file__).with_name("onboard_task.md")).read_text()
 GH_BIN = os.environ.get("GH_BIN", "gh")
 DOCKER_BIN = os.environ.get("DOCKER_BIN", "docker")
 # A blocked PR gets this many fix rounds, each by a fresh builder, before the run escalates to HEARTBEAT.
 MAX_RETRIES = 2
-# A build that fails because the agent hit its Claude plan's usage limit is paused and retried once instead of
-# failing the run. The wait is the parsed reset time if the log has one, else this default, capped at this much.
-USAGE_LIMIT_DEFAULT_WAIT = 1800
-USAGE_LIMIT_MAX_WAIT = 5 * 3600
 CHECKS_TIMEOUT = 1200  # seconds to wait for the required checks, per round
 CHECKS_POLL = 15
 RETRY_DELAYS = (2, 8)  # seconds before the second and third tries of a command that is safe to repeat
@@ -320,11 +321,17 @@ def _build_prompt(user_task: str, branch: str, run_id: str) -> str:
     return TASK_PROMPT_TEMPLATE.format(user_task=user_task, branch=branch, run_id=run_id)
 
 
+def _plain_file(workdir: Path, rel: str) -> Optional[Path]:
+    """A file the builder left, if it is a plain file inside its checkout: a symlink could point at a host file."""
+    path = workdir / rel
+    return path if path.is_file() and path.resolve() == workdir.resolve() / rel else None
+
+
 def _read_note(workdir: Path, name: str) -> str:
-    """One of the builder's notes, or "" if it is missing, is not a plain file inside this checkout (a symlink would
-    publish a host file in the PR), or trips gitleaks (the PR description is public, like the commits)."""
-    path = workdir / NOTES_DIR / name
-    if not path.is_file() or path.resolve() != workdir.resolve() / NOTES_DIR / name:
+    """One of the builder's notes, or "" if it is missing, is not a plain file inside this checkout, or trips gitleaks
+    (the PR description is public, like the commits)."""
+    path = _plain_file(workdir, f"{NOTES_DIR}/{name}")
+    if not path:
         return ""
     text = path.read_text(errors="replace")[:NOTE_LIMIT].strip()
     leak = subprocess.run(["gitleaks", "stdin", "--no-banner", "--redact"], input=text, capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
@@ -353,6 +360,9 @@ def _publish_notes(run_id: str, workdir: Path) -> None:
     shows an older round's) and, once the PR exists, put it in the description before the push, so the gate's run
     for the new head sees it. Round 0's description is written by _run_agent when it opens the PR."""
     _update(run_id, **{name: _read_note(workdir, f"{name}.md") for name in NOTES})
+    # A floorplan map the builder drew (onboarding draws one) stays on this machine; floorplan keeps it out of git.
+    if map_file := _plain_file(workdir, "floorplan/index.html"):
+        shutil.copy(map_file, LOG_DIR / f"{run_id}.map.html")
     run = _load(run_id)
     if run.get("pr_url"):
         _run(GH_BIN, "pr", "edit", run["pr_url"], "--body", _pr_body(run), retry=True)
@@ -468,13 +478,41 @@ def _target(repo: Optional[str]) -> Target:
     return Target(repo, hub, _run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=hub).removeprefix("origin/"))
 
 
-def _scan(workdir: Path, target: Target, report) -> None:
+class Work(NamedTuple):
+    """What a run builds in its target, decided once per run by _work: the task, the checks each round's clone gets
+    before the sandbox runs anything in it, and whether this is the repo's onboarding."""
+    task: str
+    scans: tuple[list[str], ...]
+    onboarding: bool = False
+
+
+def _work(target: Target, request: str) -> Work:
+    """A repo the factory has not worked in is onboarded first (onboard_task.md, plus the model pass), with the request
+    as context. One whose ENV_PROOF does not start with "Status: pass" is not built for. This repo is always ready."""
+    if target.repo is None:
+        return Work(request, (SCAN_CMD,))
+    _run("git", "fetch", "--quiet", "origin", target.base, cwd=target.hub, retry=True)
+    if not _run("git", "ls-tree", "--name-only", f"origin/{target.base}", "--", ENV_PROOF, cwd=target.hub):  # no proof yet
+        return Work(ONBOARD_TASK.format(request=request), (SCAN_CMD, AGENT_CHECK_CMD), onboarding=True)
+    proof = _run("git", "show", f"origin/{target.base}:{ENV_PROOF}", cwd=target.hub)
+    if not proof.startswith("Status: pass"):
+        raise RuntimeError(f"{ENV_PROOF} on {target.base} says this repo does not build or test here: {(proof.splitlines() or [''])[0][:200]}")
+    return Work(request, (SCAN_CMD,))
+
+
+def _scan(workdir: Path, target: Target, report, cmd: list[str]) -> None:
     """Stop the build when the scan says so. Another repo is scanned strictly: anything suspicious that the operator has
     not acknowledged (factory/scan-acks.txt) stops it. This repo's own tree is the operator's and every PR to it goes
-    through the gate, so only a malicious finding stops it. The report goes to the run's log either way."""
+    through the gate, so only a malicious finding stops it. The report goes to the run's log, and to the builder's
+    notes, where an onboarding run reads the verdict for the brief."""
     strict = ["--strict"] if target.repo else []
-    done = subprocess.run([*SCAN_CMD, str(workdir), "--repo", target.repo or _home_repo() or "-", *strict], capture_output=True, text=True, timeout=SCAN_TIMEOUT)
+    # The scans read untrusted text and start downloaded tools, so they get no secret but the token the model pass needs.
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN") or k.startswith(("FACTORY_SCAN_", "AGENT_CHECK_"))}
+    done = subprocess.run([*cmd, str(workdir), "--repo", target.repo or _home_repo() or "-", *strict], capture_output=True, text=True, timeout=SCAN_TIMEOUT, env=env)
     report.write(done.stdout)
+    (workdir / NOTES_DIR).mkdir(parents=True, exist_ok=True)
+    with (workdir / NOTES_DIR / "scan.txt").open("a") as notes:
+        notes.write(done.stdout)
     verdict, *details = done.stdout.splitlines() or [""]
     if done.returncode not in (0, 1, 2) or not verdict.startswith("scan: "):  # a crash or bad arguments is not a verdict
         raise RuntimeError(f"the scan failed to run: {(done.stderr.strip() or verdict)[-300:]}")
@@ -602,7 +640,7 @@ def _finish(run_id: str, status: str, **fields) -> None:
     log.info("Run %s %s", run_id, status)
 
 
-def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, target: Target) -> str:
+def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, target: Target, scans: tuple[list[str], ...]) -> str:
     """One builder round in a fresh sandbox. Returns the head it pushed, or raises AgentFailed or AgentTimedOut."""
     _update(run_id, status="running", attempt=attempt)
     _log_action(run_id, "round_started", attempt=attempt)
@@ -614,7 +652,8 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
             open(log_path, "a") as lf:
         lf.write(f"===== attempt {attempt} =====\n")
         lf.flush()
-        _scan(workdir, target, lf)
+        for cmd in scans:
+            _scan(workdir, target, lf, cmd)
         _restore_notes(workdir, _load(run_id))
         # Its own session, so a timeout can SIGTERM/SIGKILL the whole process group, not just this one process.
         process = subprocess.Popen(
@@ -646,48 +685,25 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
 
 _SLEEP = time.sleep  # swapped by tests, so waiting out a usage-limit pause takes no real time
 
-USAGE_LIMIT_RE = re.compile(r"session limit|usage limit", re.IGNORECASE)
-RESET_TIME_RE = re.compile(r"resets?\s+(\d{1,2}):(\d{2})\s*([ap]m)\s*\(utc\)", re.IGNORECASE)
-
-
-def _usage_limit_wait(log_tail: str, now: Optional[dt.datetime] = None) -> Optional[tuple[float, str]]:
-    """None unless `log_tail` shows the agent hit its Claude plan's usage limit. Else the seconds to wait and
-    the resume time ("HH:MM") in UTC: the log's own reset time if it parses one, else USAGE_LIMIT_DEFAULT_WAIT,
-    both capped at USAGE_LIMIT_MAX_WAIT."""
-    if not USAGE_LIMIT_RE.search(log_tail):
-        return None
-    now = now or dt.datetime.now(dt.timezone.utc)
-    wait: float = USAGE_LIMIT_DEFAULT_WAIT
-    match = RESET_TIME_RE.search(log_tail)
-    if match:
-        hour, minute, meridiem = int(match[1]) % 12, int(match[2]), match[3].lower()
-        reset = now.replace(hour=hour + (12 if meridiem == "pm" else 0), minute=minute, second=0, microsecond=0)
-        if reset <= now:
-            reset += dt.timedelta(days=1)
-        wait = (reset - now).total_seconds()
-    wait = min(wait, USAGE_LIMIT_MAX_WAIT)
-    return wait, (now + dt.timedelta(seconds=wait)).strftime("%H:%M")
-
-
-def _build_round(run_id: str, attempt: int, prompt: str, branch: str, since: str, target: Target) -> str:
+def _build_round(run_id: str, attempt: int, prompt: str, branch: str, since: str, target: Target, scans: tuple[list[str], ...]) -> str:
     """One build round. A failure that shows the agent hit its plan's usage limit pauses until it resets and
     retries this same round once; that retry does not consume a fix round. Any other failure, or a second
     failure during the retry, propagates like a bare `_build` failure."""
     try:
-        return _build(run_id, attempt, prompt, branch, since, target)
+        return _build(run_id, attempt, prompt, branch, since, target, scans)
     except AgentFailed as exc:
-        paused = _usage_limit_wait(exc.output)
+        paused = usage_limit_wait(exc.output)
         if paused is None:
             raise
         wait, resume = paused
         _set_heartbeat(pipeline_status=f"paused: usage limit, resumes {resume} UTC")
         _SLEEP(wait)
-        return _build(run_id, attempt, prompt, branch, since, target)
+        return _build(run_id, attempt, prompt, branch, since, target, scans)
 
 
-def _run_agent(run_id: str, prompt: str, branch: str) -> None:
+def _run_agent(run_id: str, branch: str) -> None:
     run = _load(run_id)
-    task, repo = run["task"], run.get("repo")
+    request, repo = run["task"], run.get("repo")
     _update(run_id, started_at=time.time())
     _set_heartbeat(last_run=f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} ({', '.join(filter(None, (run_id, repo)))})", blocking_reason="—")
 
@@ -698,7 +714,10 @@ def _run_agent(run_id: str, prompt: str, branch: str) -> None:
         if problems := _problems():
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
         target = _target(repo)
-        head = _build_round(run_id, 0, prompt, branch, f"origin/{target.base}", target)
+        work = _work(target, request)
+        task = work.task  # what this run builds; for an onboarding run, the request is sent again once its PR merges
+        _update(run_id, task=task, request=request, onboarding=work.onboarding)
+        head = _build_round(run_id, 0, _build_prompt(task, branch, run_id), branch, f"origin/{target.base}", target, work.scans)
         body = _pr_body(_load(run_id))
         title = next((line.strip() for line in task.splitlines() if line.strip()), branch)[:72]
         pr_url = _run(GH_BIN, "pr", "create", *target.gh, "--head", branch, "--base", target.base, "--title", title, "--body", body)
@@ -721,7 +740,7 @@ def _run_agent(run_id: str, prompt: str, branch: str) -> None:
             if attempt > MAX_RETRIES:
                 return _finish(run_id, "blocked", blocking_reason=f"{', '.join(failed)} still failing after {MAX_RETRIES} fix rounds")
             findings_history.append({"round": attempt, "findings": findings})
-            head = _build_round(run_id, attempt, _fix_prompt(task, findings_history, branch, run_id), branch, head, target)
+            head = _build_round(run_id, attempt, _fix_prompt(task, findings_history, branch, run_id), branch, head, target, work.scans)
     except AgentFailed as exc:
         _finish(run_id, "failed", exit_code=exc.code)
     except AgentTimedOut as exc:
@@ -810,13 +829,11 @@ async def trigger(request: Request):
 
     run_id = str(uuid.uuid4())[:8]
     branch = payload.branch or f"factory/{run_id}"
-    prompt = _build_prompt(payload.task, branch, run_id)
-
     _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo)
     _log_action(run_id, "queued")
 
     log.info("Queued run %s: branch=%s", run_id, branch)
-    RUN_EXECUTOR.submit(_run_agent, run_id, prompt, branch)
+    RUN_EXECUTOR.submit(_run_agent, run_id, branch)
 
     return JSONResponse(
         status_code=202,
@@ -936,9 +953,9 @@ def command_data():
 
 def _recover() -> None:
     """A restart kills the worker thread, so close out any run still in flight, and prune finished runs older than
-    RUN_RETENTION_DAYS (by finished_at, else the file's mtime), along with each pruned run's log and action log.
-    The glob matches only "<run_id>.meta.json" directly under LOG_DIR, so rejected.jsonl, the replay dir and the
-    archive are untouched."""
+    RUN_RETENTION_DAYS (by finished_at, else the file's mtime), along with every other "<run_id>.*" file (log, action log,
+    map). The globs match only files directly under LOG_DIR, so rejected.jsonl, the replay dir and the archive are
+    untouched."""
     cutoff = time.time() - RUN_RETENTION_DAYS * 86400
     for meta in LOG_DIR.glob("*.meta.json"):
         run_id = meta.name.removesuffix(".meta.json")
@@ -946,9 +963,8 @@ def _recover() -> None:
         if run.get("status") in IN_FLIGHT:
             _finish(run_id, "error", error="the service restarted during the run")
         elif run.get("finished_at", meta.stat().st_mtime) < cutoff:
-            meta.unlink(missing_ok=True)
-            (LOG_DIR / f"{run_id}.log").unlink(missing_ok=True)
-            _actions_log(run_id).unlink(missing_ok=True)
+            for path in LOG_DIR.glob(f"{run_id}.*"):
+                path.unlink(missing_ok=True)
 
 
 _recover()

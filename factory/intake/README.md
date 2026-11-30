@@ -113,6 +113,22 @@ default branch is read once from that clone, so delete it if the repo renames it
 Until the QA gate and branch protection are installed in that repo (roadmap item 2b), its PR gets no review, and
 the run waits for checks that never come and ends as an error after `CHECKS_TIMEOUT`. Only allow-list a repo once it has them.
 
+## Onboarding a repo
+
+The first run for a repo whose default branch has no `.factory/env.md` is an onboarding run, whatever the request
+said. Before the sandbox starts, the clone gets the free scan (`factory/qa/repo_scan.py`) and one model pass
+(`factory/qa/agent_check.py`: Claude Code at the gate's pinned version, no tools, `--safe-mode`, run from an empty
+folder) that reads only the files an agent reads first and answers whether they try to make an agent send data out,
+fetch and run remote code, switch off checks, or run code beyond the project's build and test. Malicious ends the
+run; no verdict is "the scan failed to run". It costs one Sonnet call per round of the onboarding run (fix rounds repeat
+it, since the next builder reads what the last wrote), with at most 80,000 characters of files (about 20,000 tokens);
+each call's measured tokens and cost go to the run's log. A repo is onboarded once, in at most 3 rounds. Then the builder follows `onboard_task.md`: it writes `.factory/env.md`
+(the install, build and test commands with their results, first line `Status: pass` or `Status: fail: <why>`), runs
+floorplan, and writes the repo's `CLAUDE.md` as a short brief that starts with the scan's verdict and includes a text
+map. The request is included only as context. The PR goes through the gate like any other, and the HTML map is kept
+at `.factory-logs/<run>.map.html`. Once that PR is merged, send the request again: every later run checks for
+`Status: pass` and refuses to build while `env.md` says the repo does not build or test.
+
 ## The plan and the guide
 
 The builder writes its plan to `.git/factory/plan.md` before it changes code, and a guide (requirements covered, what

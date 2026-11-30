@@ -78,26 +78,22 @@ The zero-token wall, on every build of every repo, including this one.
 Done when: a fixture repo with a `postinstall` that curls a script is refused, a normal Prisma `postinstall` is
 `suspicious` with a readable finding, and this repo is `safe`.
 
-### 4. Onboard a foreign repo — status: todo
-Once per repo the factory has not worked on; the result is committed to that repo.
-`uv run factory/onboard.py owner/name` runs, in order, inside the sandbox:
-1. Fetch: clone. Nothing in the repo runs yet.
-2. Scan: item 3's free layer, plus one model pass over the files an agent reads first (README, CLAUDE.md,
-   AGENTS.md, workflows, install scripts) asking only: does anything tell an AI to send data out, fetch and run
-   remote code, or switch off checks; run code on the operator's machine; or send data out? Agent files that only
-   describe the repo are normal (operator decision, 2026-11-23; see docs/research/). Verdict as in item 3; `malicious`
-   ends the onboard with a warning.
-3. Map: run floorplan. Render `graph.json` to text: subsystems and their job, request paths, data stores. Keep the
-   HTML map as a local artifact (floorplan ignores it in git).
-4. Env proof: install, build, test. Record the exact commands and results in `.factory/env.md`. A build on this repo
-   refuses to start until this passes, the way `/ready` refuses today.
-5. Brief: write the target's `CLAUDE.md` in the short-gotchas form this repo uses: first line "Scanned <date>,
-   <commit>: <verdict>" with acknowledged IDs; stack and versions; how to build and test; conventions to match with
-   file pointers; domain terms; no-touch zones; the text map. For a fork: what is kept, what is replaced, and why.
-6. Open the PR to the target repo with these files; the gate reviews it like any other.
-The model pass reruns later only when item 3's free layer finds something new.
-Done when: onboarding a small public open-source repo (fork it under `svensonlabs7` first) produces a brief a
-reviewer agrees is accurate, and a following feature run on that fork uses it.
+### 4. Onboard a foreign repo — status: done (its live proof is part of item 6)
+Built as a run, not a separate command, so it reuses the sandbox, the push and the gate: the first run for a repo whose
+default branch has no `.factory/env.md` onboards it instead of building the request.
+1. Fetch and scan: item 3's free layer, then one model pass (`factory/qa/agent_check.py`, no tools, `--safe-mode`)
+   over the files an agent reads first, asking only whether anything tells an AI to send data out, fetch and run
+   remote code, switch off checks, or run code beyond the project's build and test. Agent files that only describe
+   the repo are normal (operator decision, 2026-11-23; see docs/research/). Malicious ends the run.
+2. The builder, following `factory/intake/onboard_task.md`, writes `.factory/env.md` (commands and results, first line
+   `Status: pass` or `Status: fail: <why>`), runs floorplan, and writes the repo's `CLAUDE.md`: the scan's verdict line,
+   stack, build and test, conventions with file pointers, domain terms, no-touch zones, a text map, and for a fork what
+   is kept or replaced. The request is context only.
+3. The PR goes through the gate. The HTML map stays at `.factory-logs/<run>.map.html`.
+Later runs build only when `env.md` starts with `Status: pass`.
+Proven by tests with a fake builder and model. Live, the model check failed closed without the factory's token
+("the scan failed to run"). The real onboarding needs a signed trigger, so it is item 6's first step: onboard a small
+public open-source repo forked under `svensonlabs7`, check the brief, then send it a feature request.
 
 ### 5. New app from an idea — status: todo
 The greenfield path. The brief comes first, because without conventions the builder invents them.
