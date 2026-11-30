@@ -7,10 +7,14 @@ what will be kept or replaced.
 {request}
 --- end request ---
 
+Describe only what git tracks (`git ls-files`). The factory has copied its own skills into `.claude/` for you, untracked;
+they are not part of this repository.
+
 Make one commit with:
 1. `.factory/env.md`: the exact commands that install the dependencies, build, and run the tests here, each followed by
    its result and the last lines of its output. Its first line is exactly `Status: pass` when the install and the tests
-   pass, else `Status: fail: <why>`. Only the npm and PyPI registries are reachable.
+   pass, else `Status: fail: <why>`. A repository with nothing to install or test yet passes: write
+   `Status: pass: nothing to build yet`. Only the npm and PyPI registries are reachable.
 2. `CLAUDE.md`, short (keep whatever an existing CLAUDE.md says that is still true):
    - first line: `Scanned <today's date>, <the commit you started from>: <verdict>`, where the verdict is the free scan's, on
      the first line of `.git/factory/scan.txt`; add the model check's, from the `scan:` line after it

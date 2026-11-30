@@ -242,6 +242,7 @@ def adapter(tmp_path, monkeypatch):
     # from agent-state/check-verdict (default safe), counts its calls and records the variables it was given.
     state = tmp_path / "agent-state"
     (tmp_path / "fake-agent-check.sh").write_text(f'echo x >> "{state}/agent-checks"; env > "{state}/check-env"; '
+                                                  f'[ -e "$1/.claude/skills/ponytail" ] && echo seen >> "{state}/check-saw-seeded"; '
                                                   f'v=$(cat "{state}/check-verdict" 2>/dev/null || echo safe); echo "scan: $v"; '
                                                   '[ "$v" = safe ] || exit 2\n')
     monkeypatch.setenv("FACTORY_AGENT_CHECK_CMD", f"sh {tmp_path / 'fake-agent-check.sh'}")
@@ -772,6 +773,8 @@ def test_a_repo_never_worked_in_is_onboarded_first_with_the_request_as_context(f
     log = (root / ".factory-logs" / f"{run_id}.log").read_text()
     assert "prompt-start=/poteto-mode " in log and (root.parent / "agent-state" / "agent-checks").read_text() == "x\n"
     assert (root / ".factory-logs" / f"{run_id}.map.html").read_text() == "map\n"  # the HTML map was kept
+    assert not (root.parent / "agent-state" / "check-saw-seeded").exists()  # the scans read the repo before the skills arrive
+    assert "skills=yes" in log  # and the builder still had them
     seen = (root.parent / "agent-state" / "check-env").read_text()
     assert "FACTORY_WEBHOOK_SECRET" not in seen and "CLAUDE_CODE_OAUTH_TOKEN=test-token" in seen  # only the secret it needs
     assert "Add a dark mode toggle" in (root.parent / "agent-state" / "last-prompt").read_text()
