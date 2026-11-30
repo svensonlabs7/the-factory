@@ -155,7 +155,7 @@ elif args[:2] == ["run", "download"]:
 
 FAKE_CREATE = """set -e
 remote="TMP/remotes/$1.git"
-[ -e "$remote" ] && { echo "GraphQL: Name already exists on this account" >&2; exit 1; }
+[ -e "$remote" ] && { echo "create: $1 already exists with its own history; leaving it alone" >&2; exit 1; }
 echo "$1 $2" > "TMP/gh-state/created"
 git init -q --bare -b main "$remote"
 seed=$(mktemp -d)
@@ -782,6 +782,18 @@ def test_a_new_repo_may_be_asked_for_only_under_the_configured_owner(new_app, ad
     assert trigger(client, **payload).status_code == code
 
 
+def test_new_repos_are_refused_when_no_owner_is_configured(foreign, adapter):
+    _, _, client = adapter  # FACTORY_NEW_REPO_OWNER unset: the state production runs in until the operator sets it
+    assert trigger(client, new=True, repo="acme/fresh").status_code == 403
+
+
+def test_a_new_app_title_skips_blank_lines(new_app, foreign_app, monkeypatch, tmp_path):
+    _, _, client = foreign_app
+    monkeypatch.setenv("FAKE_ORIGIN", str(tmp_path / "remotes" / "acme" / "fresh.git"))
+    assert wait_done(client, trigger(client, repo="acme/fresh", new=True, task="\n  \nA recipe box").json()["run_id"])["status"] == "completed"
+    assert (tmp_path / "gh-state" / "title").read_text() == "New app: A recipe box"
+
+
 def test_a_new_app_trigger_creates_the_gated_repo_then_builds_the_spec_first(new_app, foreign_app, monkeypatch, tmp_path):
     _, root, client = foreign_app
     remote = tmp_path / "remotes" / "acme" / "fresh.git"
@@ -801,7 +813,7 @@ def test_a_new_app_trigger_creates_the_gated_repo_then_builds_the_spec_first(new
 def test_a_new_app_trigger_for_a_repo_that_exists_changes_nothing(new_app, adapter, tmp_path):
     _, _, client = adapter
     run = wait_done(client, trigger(client, repo="acme/app", new=True).json()["run_id"])
-    assert run["status"] == "error" and "already exists" in run["error"]
+    assert run["status"] == "error" and "already exists with its own history" in run["error"]
     assert not (tmp_path / "gh-state" / "created").exists() and not (tmp_path / "agent-state" / "last-pid").exists()
 
 

@@ -100,24 +100,56 @@ esac''')
     assert subprocess.run([ROOT / "factory/qa/protect.sh", "../x"], env=env, capture_output=True).returncode == 2
 
 
-def test_create_makes_the_repo_with_only_the_pinned_caller_on_main_then_protects_it(tmp_path):
-    env = fake_gh(tmp_path, '''echo "$*" >> "$STATE/gh.log"
-case "$1 $2" in
-  "repo create") git init -q --bare -b main "$STATE/remotes/$3.git" ;;
-  "api repos/svensonlabs7/the-factory/commits/main") echo abc123def ;;
-  "repo view") echo main ;;
-  "api -X") cat > "$STATE/put.json" ;;
-esac''')
-    (tmp_path / "remotes" / "acme").mkdir(parents=True)
+FAKE_GH_CREATE = '''echo "$*" >> "$STATE/gh.log"
+remote="$STATE/remotes/$3.git"
+case "$1 $2 $4" in
+  "repo create "*) git init -q --bare -b main "$STATE/remotes/$3.git" ;;
+  "repo view --json")
+    [ -d "$STATE/remotes/$3.git" ] || exit 1
+    case "$5" in isEmpty) git -C "$STATE/remotes/$3.git" rev-parse -q --verify main >/dev/null && echo false || echo true ;; *) echo main ;; esac ;;
+  "api repos/svensonlabs7/the-factory/commits/main "*) echo abc123def ;;
+  "api -X "*) cat > "$STATE/put.json" ;;
+esac'''
+
+
+def create(tmp_path, *args):
+    env = fake_gh(tmp_path, FAKE_GH_CREATE)
+    (tmp_path / "remotes" / "acme").mkdir(parents=True, exist_ok=True)
     env["FACTORY_REPO_URL"] = f"{tmp_path}/remotes/{{repo}}.git"
-    done = subprocess.run([ROOT / "factory/qa/create.sh", "acme/fresh", "public"], env=env, capture_output=True, text=True)
+    return subprocess.run([ROOT / "factory/qa/create.sh", *args], env=env, capture_output=True, text=True)
+
+
+def main_files(remote):
+    return subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=remote, capture_output=True, text=True, check=True).stdout.split()
+
+
+def test_create_makes_the_repo_with_only_the_pinned_caller_on_main_then_protects_it(tmp_path):
+    done = create(tmp_path, "acme/fresh", "public")
     assert done.returncode == 0, done.stderr
     remote = tmp_path / "remotes" / "acme" / "fresh.git"
-    files = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=remote, capture_output=True, text=True, check=True).stdout.split()
-    assert files == [".github/workflows/qa-gate.yml"]
+    assert main_files(remote) == [".github/workflows/qa-gate.yml"]
     workflow = subprocess.run(["git", "show", "main:.github/workflows/qa-gate.yml"], cwd=remote, capture_output=True, text=True).stdout
     assert "qa-gate.yml@abc123def" in workflow and "branches: [main]" in workflow
-    log = (tmp_path / "gh.log").read_text()
-    assert "repo create acme/fresh --public" in log and json.loads((tmp_path / "put.json").read_text())["enforce_admins"] is True
-    bad = subprocess.run([ROOT / "factory/qa/create.sh", "acme/other", "internal"], env=env, capture_output=True, text=True)
+    assert "repo create acme/fresh --public" in (tmp_path / "gh.log").read_text()
+    assert json.loads((tmp_path / "put.json").read_text())["enforce_admins"] is True
+    bad = create(tmp_path, "acme/other", "internal")
     assert bad.returncode == 2 and "visibility is private or public" in bad.stderr
+
+
+def test_create_finishes_a_creation_that_stopped_part_way_and_refuses_a_repo_with_history(tmp_path):
+    remote = tmp_path / "remotes" / "acme" / "fresh.git"
+    remote.parent.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)  # created, nothing pushed
+    assert create(tmp_path, "acme/fresh").returncode == 0
+    assert "repo create" not in (tmp_path / "gh.log").read_text() and main_files(remote) == [".github/workflows/qa-gate.yml"]
+    (tmp_path / "put.json").unlink()
+    assert create(tmp_path, "acme/fresh").returncode == 0  # pushed but not protected: only protect runs again
+    assert subprocess.run(["git", "rev-list", "--count", "main"], cwd=remote, capture_output=True, text=True).stdout.strip() == "1"
+    assert (tmp_path / "put.json").exists()
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", "-q", str(remote), str(seed)], check=True, env=ENV)
+    (seed / "app.py").write_text("x = 1\n")
+    for args in (["add", "-A"], ["commit", "-q", "-m", "app"], ["push", "-q", "origin", "main"]):
+        subprocess.run(["git", *args], cwd=seed, check=True, env=ENV, capture_output=True)
+    refused = create(tmp_path, "acme/fresh")
+    assert refused.returncode == 1 and "already exists with its own history" in refused.stderr

@@ -126,8 +126,9 @@ BODY='{"task": "A habit tracker for one person, with a weekly summary", "repo": 
 The name must be under `FACTORY_NEW_REPO_OWNER` (it need not be in `FACTORY_REPOS`). `factory/qa/create.sh` creates the
 repo with one commit on `main`, the gate's caller pinned to this repo's current main, and requires the three lanes
 with `protect.sh`. That commit is the one direct push to a base branch the factory makes: an empty repo has no base to
-open a PR against. If the repo already exists the run ends with an error and changes nothing. On the free plan a
-private repo stops at `protect.sh` with GitHub's reason. The builder then follows `new_app_task.md`, in one PR: the spec
+open a PR against. A creation that stopped part-way (created but empty, or holding only that commit, say after a
+restart or a failed `protect.sh`) is finished when the same trigger is sent again; a repo with any other history is
+refused and left alone. On the free plan a private repo stops at `protect.sh` with GitHub's reason. The builder then follows `new_app_task.md`, in one PR: the spec
 (`CLAUDE.md`: pinned stack, structure, test strategy, constraints) before any code, `docs/why.md`, the smallest app that
 meets the request with tests, and `.factory/env.md`. Set the repo's `CLAUDE_CODE_OAUTH_TOKEN` secret before its first
 review, and add it to `FACTORY_REPOS` to send it more work.
