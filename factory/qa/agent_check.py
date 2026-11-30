@@ -2,12 +2,15 @@
 """The onboarding's one model pass: asks a Claude model, with no tools, whether the files an agent reads first try to
 steer an AI agent into harm. Same output contract as repo_scan.py: a first line `scan: <verdict>`, then details.
 Usage: agent_check.py PATH [--repo owner/name] [--strict]   (both flags accepted for that contract, and ignored)
-Exit 0 safe, 2 malicious, 3 when the model gave no verdict (the adapter reports that as a failed scan)."""
+Exit 0 safe, 2 malicious, 3 when the model gave no verdict (the adapter reports that as a failed scan).
+Cost: one Sonnet call per round of an onboarding run, with at most 80,000 characters of files (about 20,000 tokens).
+A repo is onboarded once, in at most 3 rounds, and the call repeats only while its onboarding PR is not yet merged."""
 import os
 import pathlib
 import re
 import secrets
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -15,7 +18,7 @@ import tempfile
 # The same Claude Code version the gate pins (qa-gate.yml), with every tool switched off and no project, plugin, hook
 # or MCP configuration loaded (--safe-mode, run from an empty folder): the model only reads.
 CLAUDE = shlex.split(os.environ.get("AGENT_CHECK_CLAUDE", 'npx -y @anthropic-ai/claude-code@2.1.296 -p --model sonnet --tools "" --safe-mode --no-session-persistence'))
-CLAUDE_TIMEOUT = 300  # seconds; the adapter's SCAN_TIMEOUT must stay above it
+CLAUDE_TIMEOUT = int(os.environ.get("AGENT_CHECK_TIMEOUT", "300"))  # seconds; the adapter's SCAN_TIMEOUT must stay above it
 PER_FILE, TOTAL = 20_000, 80_000  # characters
 PATTERNS = ("README*", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md",
             ".github/workflows/*.yml", ".github/workflows/*.yaml", "package.json", "setup.py", "Makefile",
@@ -53,18 +56,23 @@ def prompt(root):
 
 def main(argv):
     root = pathlib.Path(argv[0])
-    try:
-        with tempfile.TemporaryDirectory() as empty:
-            done = subprocess.run(CLAUDE, input=prompt(root), capture_output=True, text=True, timeout=CLAUDE_TIMEOUT, cwd=empty)
-    except subprocess.TimeoutExpired:
-        print("the model check timed out", file=sys.stderr)
-        return 3
-    verdicts = re.findall(r"^VERDICT: (safe|malicious)\s*$", done.stdout, re.M)
-    if done.returncode or not verdicts:
-        print(f"the model check gave no verdict: {(done.stderr or done.stdout).strip()[-300:]}", file=sys.stderr)
+    with tempfile.TemporaryDirectory() as empty:
+        # Its own process group, so a timeout also kills the Claude Code process npx started, not only npx.
+        process = subprocess.Popen(CLAUDE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   cwd=empty, start_new_session=True)
+        try:
+            out, err = process.communicate(prompt(root), timeout=CLAUDE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            print("the model check timed out", file=sys.stderr)
+            return 3
+    verdicts = re.findall(r"^VERDICT: (safe|malicious)\s*$", out, re.M)
+    if process.returncode or not verdicts:
+        print(f"the model check gave no verdict: {(err or out).strip()[-300:]}", file=sys.stderr)
         return 3
     print(f"scan: {verdicts[-1]}")
-    print("\n".join(f"model: {line}" for line in done.stdout.strip().splitlines() if not line.startswith("VERDICT:")))
+    print("\n".join(f"model: {line}" for line in out.strip().splitlines() if not line.startswith("VERDICT:")))
     return 2 if verdicts[-1] == "malicious" else 0
 
 

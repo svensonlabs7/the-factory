@@ -48,6 +48,17 @@ def test_only_the_files_an_agent_reads_first_are_sent_each_in_its_own_marked_blo
     assert len(marker) == 16 and sent.count(f"<<<{marker} FILE ") == 5 and sent.count(f"<<<{marker} END>>>") == 5
 
 
+def test_a_model_that_hangs_is_killed_with_what_it_started(tmp_path):
+    child = tmp_path / "child.pid"
+    fake = tmp_path / "claude.sh"
+    fake.write_text(f"cat > /dev/null\nsleep 30 & echo $! > {child}\nwait\n")
+    (tmp_path / "repo").mkdir()
+    done = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path / "repo")], capture_output=True, text=True,
+                          env={"PATH": "/usr/bin:/bin", "AGENT_CHECK_CLAUDE": f"sh {fake}", "AGENT_CHECK_TIMEOUT": "1"})
+    assert done.returncode == 3 and "timed out" in done.stderr
+    assert subprocess.run(["kill", "-0", child.read_text().strip()], capture_output=True).returncode != 0
+
+
 def test_a_long_file_is_cut_and_the_whole_prompt_is_capped(tmp_path):
     files = {f"README{i}.md": "x" * 30_000 for i in range(6)}
     _, sent = check(tmp_path, files, "VERDICT: safe")

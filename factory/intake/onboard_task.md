@@ -1,4 +1,5 @@
-Onboard the factory to this repository. Do not change its application code, and do not build the request below yet.
+Onboard the factory to this repository.
+Do not change its application code, and do not build the request below yet.
 
 The request that started this is here for context only: what the repository is for and, for a fork being rebuilt,
 what will be kept or replaced.

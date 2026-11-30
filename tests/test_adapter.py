@@ -17,6 +17,8 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from factory.intake.usage_limit import USAGE_LIMIT_DEFAULT_WAIT, USAGE_LIMIT_MAX_WAIT
+
 SECRET = "test-secret"
 TASK_NUMBER = itertools.count()
 GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
@@ -406,7 +408,7 @@ def test_usage_limit_pauses_then_retries_the_same_round_without_counting_as_a_fi
     run = wait_done(client, trigger(client).json()["run_id"])
 
     assert (run["status"], run["attempt"]) == ("completed", 0)  # the retry did not consume a fix round
-    assert len(sleeps) == 1 and 0 < sleeps[0] <= module.USAGE_LIMIT_MAX_WAIT
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= USAGE_LIMIT_MAX_WAIT
     assert re.search(r"\| \*\*pipeline_status\*\* \| paused: usage limit, resumes \d{2}:\d{2} UTC \|", heartbeats[0])
     log = (root / ".factory-logs" / f"{run['run_id']}.log").read_text()
     assert log.count("===== attempt 0 =====") == 2
@@ -480,14 +482,14 @@ def test_usage_limit_wait_parses_the_reset_time_and_caps_the_wait(adapter, apost
     # Already past 5:40am: the reset is tomorrow, which the 5-hour cap cuts short.
     later = now.replace(hour=6)
     wait, resume = module._usage_limit_wait(message, now=later)
-    assert wait == module.USAGE_LIMIT_MAX_WAIT and resume == "11:00"
+    assert wait == USAGE_LIMIT_MAX_WAIT and resume == "11:00"
 
 
 def test_usage_limit_wait_falls_back_to_the_default_without_a_parseable_reset_time(adapter):
     module, _, _ = adapter
     now = dt.datetime(2026, 10, 14, 5, 0, tzinfo=dt.timezone.utc)
     wait, resume = module._usage_limit_wait("You have hit your session limit, try again later", now=now)
-    assert (wait, resume) == (module.USAGE_LIMIT_DEFAULT_WAIT, "05:30")
+    assert (wait, resume) == (USAGE_LIMIT_DEFAULT_WAIT, "05:30")
 
 
 def test_usage_limit_wait_is_none_for_an_unrelated_failure(adapter):
@@ -690,7 +692,8 @@ def test_a_repo_never_worked_in_is_onboarded_first_with_the_request_as_context(f
     run_id = trigger(client, repo="acme/app", task="Add a dark mode toggle").json()["run_id"]
     run = wait_done(client, run_id)
     assert run["status"] == "completed" and run["onboarding"] is True
-    assert (root.parent / "gh-state" / "title").read_text() == "Onboard the factory to this repository. Do not change its application code, and"[:72]
+    assert run["request"] == "Add a dark mode toggle" and run["task"].startswith("Onboard the factory")  # the request is kept to resend
+    assert (root.parent / "gh-state" / "title").read_text() == "Onboard the factory to this repository."
     log = (root / ".factory-logs" / f"{run_id}.log").read_text()
     assert "prompt-start=/poteto-mode " in log and (root.parent / "agent-state" / "agent-checks").read_text() == "x\n"
     assert (root / ".factory-logs" / f"{run_id}.map.html").read_text() == "map\n"  # the HTML map was kept
@@ -709,7 +712,7 @@ def test_a_repo_whose_agent_files_steer_an_agent_is_refused_at_onboarding(foreig
 def test_an_onboarded_repo_builds_the_request_without_the_model_pass(foreign_app):
     _, root, client = foreign_app
     run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
-    assert run["status"] == "completed" and "onboarding" not in run
+    assert run["status"] == "completed" and run["onboarding"] is False and run["task"] == run["request"]
     assert not (root.parent / "agent-state" / "agent-checks").exists()
 
 
@@ -718,6 +721,32 @@ def test_a_repo_whose_env_proof_failed_is_not_built(foreign_app, tmp_path):
     push_to_foreign(tmp_path, ".factory/env.md", "Status: fail: the tests need a database\n")
     run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
     assert run["status"] == "error" and "does not build or test here: Status: fail: the tests need a database" in run["error"]
+
+
+def test_a_timed_out_command_takes_the_processes_it_started_with_it(adapter, tmp_path):
+    module, _, _ = adapter
+    child = tmp_path / "child.pid"
+    with pytest.raises(subprocess.TimeoutExpired):  # like npx, the command starts a child and waits on it
+        module._run_group(["sh", "-c", f"sleep 30 & echo $! > {child}; wait"], timeout=1)
+    pid = int(child.read_text())
+    for _ in range(50):
+        if subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError(f"the child {pid} outlived the timeout")
+
+
+def test_a_pruned_run_takes_every_file_of_its_own_and_no_other_runs(adapter):
+    module, root, _ = adapter
+    logs = root / ".factory-logs"
+    old = {"status": "completed", "finished_at": 1}
+    (logs / "aaaa1111.meta.json").write_text(json.dumps(old))
+    for suffix in (".log", ".actions.jsonl", ".map.html"):
+        (logs / f"aaaa1111{suffix}").write_text("x")
+    (logs / "aaaa11112.log").write_text("another run's")
+    module._recover()
+    assert sorted(p.name for p in logs.iterdir() if p.name.startswith("aaaa")) == ["aaaa11112.log"]
 
 
 def test_a_run_for_this_repo_does_not_set_a_repo(adapter):
