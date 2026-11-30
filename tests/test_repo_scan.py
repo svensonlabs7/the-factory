@@ -143,3 +143,10 @@ def test_a_folder_that_only_ends_in_husky_is_not_a_hook_folder(tmp_path):
 
 def test_this_repo_is_safe():
     assert list(repo_scan.scan(ROOT)) == []
+
+
+def test_a_file_that_runs_padded_past_the_size_limit_is_a_finding_and_a_big_bundle_is_not(tmp_path):
+    padded = json.dumps({"pad": "x" * repo_scan.MAX_TEXT, "scripts": {"postinstall": PIPE}})
+    assert found(tmp_path / "a", {"package.json": padded}) == [("suspicious", "too-large")]
+    assert found(tmp_path / "b", {".github/workflows/a.yml": "#" * (repo_scan.MAX_TEXT + 1)}) == [("suspicious", "too-large")]
+    assert found(tmp_path / "c", {"dist/app.js": "x" * (repo_scan.MAX_TEXT + 1)}) == []  # a bundle is code, left unread

@@ -23,7 +23,7 @@ from typing import NamedTuple
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
 VENDOR_DIRS = SKIP_DIRS | {"vendor", "third_party"}  # where compiled files are expected
-MAX_TEXT = 1_000_000  # bytes; a larger file is a bundle, not something to read line by line
+MAX_TEXT = 1_000_000  # bytes; a larger code file is a bundle, left unread; a larger file of any other kind is a finding
 OSV_TIMEOUT = 120  # seconds; the adapter's SCAN_TIMEOUT for the whole scan must stay above this
 OSV_MAJOR = 2  # the version whose `scan --format json` output osv() reads
 CODE = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".rb", ".pl", ".ps1"}
@@ -179,11 +179,16 @@ def scan(root):
                 head = f.read(4)
             if (head.startswith(EXECUTABLE_MAGIC) or suffix in EXECUTABLE_EXT or head[:2] == b"MZ") and not VENDOR_DIRS & set(rel.split("/")):
                 yield finding("suspicious", "executable", rel, 1, "a compiled file outside a vendor folder", rel)
-            elif path.stat().st_size <= MAX_TEXT:
+                continue
+            rules = [rule for applies, rule in RULES if applies(source)]
+            size = path.stat().st_size
+            if size <= MAX_TEXT:
                 text = path.read_text(errors="replace")
-                for applies, rule in RULES:
-                    if applies(source):
-                        yield from rule(rel, text)
+                for rule in rules:
+                    yield from rule(rel, text)
+            # Padding an install script, workflow or agent file past the limit must not make the scan say safe.
+            elif any(rule is not hostile_urls for rule in rules):
+                yield finding("suspicious", "too-large", rel, 1, f"{size:,} bytes, too large to read, and it is a file that runs or instructs", f"{rel}{size}")
     yield from osv(root)
 
 
