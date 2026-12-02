@@ -4,9 +4,7 @@ Build a new app from the request below. The repository is empty apart from the f
 {request}
 --- end request ---
 
-Reviewers hold what you write to a code-review standard, and they read it as a stranger would: state each fact once, in
-one place; do not list files that a later commit would make stale (name subsystems, not an inventory); and make every
-reference point at something git tracks.
+{review_standard}
 
 Work in this order, all in this one change:
 1. `CLAUDE.md`, the spec, before any code. Decide and pin the stack with exact versions, the folder structure, the test

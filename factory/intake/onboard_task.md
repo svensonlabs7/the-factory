@@ -10,9 +10,7 @@ what will be kept or replaced.
 Describe only what git tracks (`git ls-files`). The factory has copied its own skills into `.claude/` for you, untracked;
 they are not part of this repository.
 
-Reviewers hold what you write to a code-review standard, and they read it as a stranger would: state each fact once, in
-one place; do not list files that a later commit would make stale (name subsystems, not an inventory); and make every
-reference point at something git tracks.
+{review_standard}
 
 Make one commit with:
 1. `.factory/env.md`: the exact commands that install the dependencies, build, and run the tests here, each followed by

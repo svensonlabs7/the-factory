@@ -70,6 +70,7 @@ case "$2" in *DUPLICATED-HELPER*)
     ;;
 esac
 echo "fence-ends=$(printf '%s' "$2" | grep -c -e '--- end findings ---')"
+echo "builder output with wide characters: $(printf '→%.0s' $(seq 1 60))"
 echo "skills=$([ -f .claude/skills/ponytail/SKILL.md ] && echo yes || echo no)"
 if [ -n "$FAKE_NOTES" ]; then
     mkdir -p .git/factory
@@ -683,7 +684,8 @@ def test_a_review_lane_that_hits_the_usage_limit_waits_for_the_reset_and_runs_ag
     monkeypatch.setenv("FAKE_REVIEW_LIMIT", USAGE_LIMIT_MESSAGE)
     run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
     assert run["status"] == "completed", run.get("error")
-    assert len(sleeps) == 1 and 0 < sleeps[0] <= USAGE_LIMIT_MAX_WAIT  # one pause, for the first lane only
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= USAGE_LIMIT_MAX_WAIT  # one pause, for the first lane only, though the log
+    assert "pipeline_status** | idle" in (root / "HEARTBEAT.md").read_text()  # already held wide characters, and HEARTBEAT is restored
     assert "context=gate / thermo-nuclear -f state=success" in (root.parent / "gh-state" / "calls.log").read_text()
 
 
@@ -691,10 +693,10 @@ def test_an_onboarding_gets_four_fix_rounds_and_an_ordinary_run_in_the_same_repo
     _, root, client = foreign_app
     monkeypatch.setenv("FAKE_REVIEWS", "thermo-nuclear,thermo-nuclear,thermo-nuclear,thermo-nuclear,pass")
     ordinary = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
-    assert ordinary["status"] == "blocked" and "still failing after 2 fix rounds" in ordinary["blocking_reason"] and ordinary["max_rounds"] == 2
+    assert ordinary["status"] == "blocked" and "still failing after 2 fix rounds" in ordinary["blocking_reason"] and ordinary["fix_rounds"] == 2
     remove_from_foreign(tmp_path, ".factory/env.md")
     onboarding = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
-    assert (onboarding["status"], onboarding["attempt"], onboarding["max_rounds"]) == ("completed", 4, 4)
+    assert (onboarding["status"], onboarding["attempt"], onboarding["fix_rounds"]) == ("completed", 4, 4)
 
 
 def test_a_reviewer_that_gives_no_verdict_ends_the_run_asking_for_a_rerun(foreign_app, monkeypatch):
