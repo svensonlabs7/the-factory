@@ -579,7 +579,8 @@ def test_a_run_without_notes_keeps_the_short_pr_description(adapter):
     _, root, client = adapter
     run_id = trigger(client).json()["run_id"]
     assert wait_done(client, run_id)["status"] == "completed"
-    assert "##" not in (root.parent / "gh-state" / "body").read_text()
+    body = (root.parent / "gh-state" / "body").read_text()
+    assert "##" not in body and "Read before the sandbox started: repo scan safe" in body
 
 
 def test_a_fix_round_starts_from_the_last_notes_and_updates_the_pr_description_before_the_push(adapter, monkeypatch):
@@ -801,6 +802,7 @@ def test_a_repo_never_worked_in_is_onboarded_first_with_the_request_as_context(f
     log = (root / ".factory-logs" / f"{run_id}.log").read_text()
     assert "prompt-start=/poteto-mode " in log and (root.parent / "agent-state" / "agent-checks").read_text() == "x\n"
     assert (root / ".factory-logs" / f"{run_id}.map.html").read_text() == "map\n"  # the HTML map was kept
+    assert "Read before the sandbox started: repo scan safe, fake-agent-check safe" in (root.parent / "gh-state" / "body").read_text()
     assert not (root.parent / "agent-state" / "check-saw-seeded").exists()  # the scans read the repo before the skills arrive
     assert "skills=yes" in log  # and the builder still had them
     seen = (root.parent / "agent-state" / "check-env").read_text()

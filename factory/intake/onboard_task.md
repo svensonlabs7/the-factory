@@ -8,7 +8,7 @@ what will be kept or replaced.
 --- end request ---
 
 Describe only what git tracks (`git ls-files`). The factory has copied its own skills into `.claude/` for you, untracked;
-they are not part of this repository.
+they are not part of this repository. Do not record scan results in the repository: the factory states them in the PR.
 
 {review_standard}
 
@@ -18,8 +18,6 @@ Make one commit with:
    pass, else `Status: fail: <why>`. A repository with nothing to install or test yet passes: write
    `Status: pass: nothing to build yet`. Only the npm and PyPI registries are reachable.
 2. `CLAUDE.md`, short (keep whatever an existing CLAUDE.md says that is still true):
-   - first line: `Scanned <today's date>, <the commit you started from>: <verdict>`, where the verdict is the free scan's, on
-     the first line of `.git/factory/scan.txt`; add the model check's, from the `scan:` line after it
    - what the project is, in two sentences, and its stack with versions
    - how to build and test: the commands from `.factory/env.md`
    - conventions to match, each pointing at a file that shows it

@@ -102,9 +102,10 @@ default branch has no `.factory/env.md` onboards it instead of building the requ
    remote code, switch off checks, or run code beyond the project's build and test. Agent files that only describe
    the repo are normal (operator decision, 2026-11-23; see docs/research/). Malicious ends the run.
 2. The builder, following `factory/intake/onboard_task.md`, writes `.factory/env.md` (commands and results, first line
-   `Status: pass` or `Status: fail: <why>`), runs floorplan, and writes the repo's `CLAUDE.md`: the scan's verdict line,
-   stack, build and test, conventions with file pointers, domain terms, no-touch zones, a text map, and for a fork what
-   is kept or replaced. The request is context only.
+   `Status: pass` or `Status: fail: <why>`), runs floorplan, and writes the repo's `CLAUDE.md`: stack,
+   build and test, conventions with file pointers, domain terms, no-touch zones, a text map, and for a fork what
+   is kept or replaced. The request is context only. The scans' verdicts go in the PR description, because a repo
+   cannot verify a claim about its own scan.
 3. The PR goes through the gate. The HTML map stays at `.factory-logs/<run>.map.html`.
 Later runs build only when `env.md` starts with `Status: pass`.
 Proven by tests with a fake builder and model. Live, the model check failed closed without the factory's token
