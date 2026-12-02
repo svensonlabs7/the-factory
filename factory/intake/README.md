@@ -113,6 +113,9 @@ default branch is read once from that clone, so delete it if the repo renames it
 Its PRs are reviewed by the factory itself, with no token in that repo (`factory/qa/README.md`, "Gating another
 repo"). Run `factory/qa/protect.sh owner/name` once so the statuses it posts are required.
 
+A run that onboards a repo or builds a new app gets four fix rounds instead of two (`NEW_WORK_RETRIES`), because the
+reviewers see all of its content for the first time; the run record keeps its own `max_rounds` for the dashboard.
+
 ## Building a new app
 
 A trigger with `"new": true` and a `repo` that does not exist yet creates it and builds the app:

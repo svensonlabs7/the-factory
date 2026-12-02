@@ -45,6 +45,10 @@ cd "$1" || exit 1
 # A review lane for another repo (roadmap item 2c): FAKE_REVIEWS names the lane that blocks in each round, counted
 # by the PR's commits on top of the base, like FAKE_CHECKS; FAKE_NO_VERDICT leaves the verdict out.
 case "$2" in *"Write your whole review to"*)
+    if [ -n "$FAKE_REVIEW_LIMIT" ]; then
+        printf x >> "$FAKE_AGENT_STATE/review-limit-calls"
+        [ "$(wc -c < "$FAKE_AGENT_STATE/review-limit-calls")" -le 1 ] && { printf '%s\n' "$FAKE_REVIEW_LIMIT"; exit 1; }
+    fi
     n=$(git rev-list --count HEAD..pr-head)
     failing=$(printf '%s' "${FAKE_REVIEWS:-pass}" | awk -F, -v n="$n" '{print (n <= NF) ? $n : $NF}')
     verdict=PASS
@@ -669,6 +673,28 @@ def test_a_blocked_review_of_another_repo_feeds_a_fix_round(foreign_app, monkeyp
     assert log.count("retry-saw-findings") == 1 and "ROUND-1-ONLY" in log
     calls = (root.parent / "gh-state" / "calls.log").read_text()
     assert "context=gate / thermo-nuclear -f state=failure" in calls and "context=gate / thermo-nuclear -f state=success" in calls
+
+
+def test_a_review_lane_that_hits_the_usage_limit_waits_for_the_reset_and_runs_again(foreign_app, monkeypatch):
+    _, root, client = foreign_app
+    module = sys.modules["factory.intake.webhook_adapter"]
+    sleeps = []
+    monkeypatch.setattr(module, "_SLEEP", sleeps.append)
+    monkeypatch.setenv("FAKE_REVIEW_LIMIT", USAGE_LIMIT_MESSAGE)
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "completed", run.get("error")
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= USAGE_LIMIT_MAX_WAIT  # one pause, for the first lane only
+    assert "context=gate / thermo-nuclear -f state=success" in (root.parent / "gh-state" / "calls.log").read_text()
+
+
+def test_an_onboarding_gets_four_fix_rounds_and_an_ordinary_run_in_the_same_repo_two(foreign_app, tmp_path, monkeypatch):
+    _, root, client = foreign_app
+    monkeypatch.setenv("FAKE_REVIEWS", "thermo-nuclear,thermo-nuclear,thermo-nuclear,thermo-nuclear,pass")
+    ordinary = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert ordinary["status"] == "blocked" and "still failing after 2 fix rounds" in ordinary["blocking_reason"] and ordinary["max_rounds"] == 2
+    remove_from_foreign(tmp_path, ".factory/env.md")
+    onboarding = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert (onboarding["status"], onboarding["attempt"], onboarding["max_rounds"]) == ("completed", 4, 4)
 
 
 def test_a_reviewer_that_gives_no_verdict_ends_the_run_asking_for_a_rerun(foreign_app, monkeypatch):
