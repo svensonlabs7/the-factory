@@ -527,6 +527,10 @@ def test_usage_limit_wait_parses_the_reset_time_and_caps_the_wait(adapter, apost
     wait, resume = usage_limit_wait(message, now=now)
     assert (wait, resume) == (2400, "05:40")
 
+    # The wording the plan used on 2026-12-03, with no minutes: parsed, not the 30-minute default that retried too soon.
+    wait, resume = usage_limit_wait(f"You{apostrophe}ve hit your session limit  resets 3pm (UTC)", now=now.replace(hour=14, minute=25))
+    assert (wait, resume) == (2100, "15:00")
+
     # Already past 5:40am: the reset is tomorrow, which the 5-hour cap cuts short.
     later = now.replace(hour=6)
     wait, resume = usage_limit_wait(message, now=later)
