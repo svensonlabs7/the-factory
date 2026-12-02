@@ -344,8 +344,10 @@ def _restore_notes(workdir: Path, run: dict) -> None:
 
 
 def _pr_body(run: dict) -> str:
-    """The PR description: the task, then each note under its heading, in NOTES order."""
+    """The PR description: the task, what the scans said, then each note under its heading, in NOTES order."""
     body = f"Factory build {run['run_id']}\n\nTask: {run['task'][:200]}"
+    if run.get("scans"):
+        body += "\n\nRead before the sandbox started: " + ", ".join(f"{name.replace('_', ' ')} {verdict}" for name, verdict in run["scans"].items())
     for name in NOTES:
         if run.get(name):
             body += f"\n\n## {name.title()}\n\n{run[name]}"
@@ -485,25 +487,23 @@ def _work(target: Target, request: str, new: bool = False) -> Work:
     return Work(request, (SCAN_CMD,))
 
 
-def _scan(workdir: Path, target: Target, report, cmd: list[str]) -> None:
-    """Stop the build when the scan says so. Another repo is scanned strictly: anything suspicious that the operator has
-    not acknowledged (factory/scan-acks.txt) stops it. This repo's own tree is the operator's and every PR to it goes
-    through the gate, so only a malicious finding stops it. The report goes to the run's log, and to the builder's
-    notes, where an onboarding run reads the verdict for the brief."""
+def _scan(workdir: Path, target: Target, report, cmd: list[str]) -> str:
+    """Stop the build when the scan says so, else return its verdict. Another repo is scanned strictly: anything
+    suspicious that the operator has not acknowledged (factory/scan-acks.txt) stops it. This repo's own tree is the
+    operator's and every PR to it goes through the gate, so only a malicious finding stops it. The report goes to the
+    run's log, and the verdict to the PR description (the factory's statement, not something a repo can verify)."""
     strict = ["--strict"] if target.repo else []
     # The scans read untrusted text and start downloaded tools, so they get no secret but the token the model pass needs.
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN") or k.startswith(("FACTORY_SCAN_", "AGENT_CHECK_"))}
     done = subprocess.run([*cmd, str(workdir), "--repo", target.repo or _home_repo() or "-", *strict], capture_output=True, text=True, timeout=SCAN_TIMEOUT, env=env)
     report.write(done.stdout)
-    (workdir / NOTES_DIR).mkdir(parents=True, exist_ok=True)
-    with (workdir / NOTES_DIR / "scan.txt").open("a") as notes:
-        notes.write(done.stdout)
     verdict, *details = done.stdout.splitlines() or [""]
     if done.returncode not in (0, 1, 2) or not verdict.startswith("scan: "):  # a crash or bad arguments is not a verdict
         raise RuntimeError(f"the scan failed to run: {(done.stderr.strip() or verdict)[-300:]}")
     if done.returncode:
         raise RuntimeError(f"the scan stopped this build ({verdict.removeprefix('scan: ')}). " + "; ".join(l for l in details if not l.startswith("acknowledged"))[:1500]
                            + ("" if done.returncode == 2 else ". To go ahead, acknowledge each id in factory/scan-acks.txt"))
+    return verdict.removeprefix("scan: ")
 
 
 def _seed_skills(workdir: Path, replace: tuple[str, ...] = ()) -> None:
@@ -703,8 +703,7 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
             open(log_path, "a") as lf:
         lf.write(f"===== attempt {attempt} =====\n")
         lf.flush()
-        for cmd in scans:
-            _scan(workdir, target, lf, cmd)
+        _update(run_id, scans={Path(cmd[-1]).stem: _scan(workdir, target, lf, cmd) for cmd in scans})
         if target.repo:  # after the scans, so they read only what the repo itself holds
             _seed_skills(workdir)
         _restore_notes(workdir, _load(run_id))

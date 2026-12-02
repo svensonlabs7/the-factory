@@ -147,8 +147,8 @@ run; no verdict is "the scan failed to run". It costs one Sonnet call per round 
 it, since the next builder reads what the last wrote), with at most 80,000 characters of files (about 20,000 tokens);
 each call's measured tokens and cost go to the run's log. A repo is onboarded once, in at most 3 rounds. Then the builder follows `onboard_task.md`: it writes `.factory/env.md`
 (the install, build and test commands with their results, first line `Status: pass` or `Status: fail: <why>`), runs
-floorplan, and writes the repo's `CLAUDE.md` as a short brief that starts with the scan's verdict and includes a text
-map. The request is included only as context. The PR goes through the gate like any other, and the HTML map is kept
+floorplan, and writes the repo's `CLAUDE.md` as a short brief with a text map. The scans' verdicts go in the PR description, not
+in the repo, because the repo cannot verify them. The request is included only as context. The PR goes through the gate like any other, and the HTML map is kept
 at `.factory-logs/<run>.map.html`. Once that PR is merged, send the request again: every later run checks for
 `Status: pass` and refuses to build while `env.md` says the repo does not build or test.
 
