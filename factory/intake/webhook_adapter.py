@@ -41,7 +41,7 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import dashboard, reviews
+from factory.intake import dashboard, readiness, reviews
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -70,6 +70,7 @@ AGENT_CHECK_CMD = shlex.split(os.environ.get("FACTORY_AGENT_CHECK_CMD", f"python
 SCAN_TIMEOUT = 400
 # A repo the factory has not worked in gets an onboarding run first (onboard_task.md), whose PR adds this file.
 ENV_PROOF = ".factory/env.md"
+REVIEW_STANDARD = (Path(__file__).with_name("review_standard.md")).read_text().strip()  # in both builder task files
 ONBOARD_TASK = (Path(__file__).with_name("onboard_task.md")).read_text()
 # A trigger with "new": true creates the repo first (factory/qa/create.sh, which also finishes a creation that stopped
 # part-way), but only under this owner; empty turns it off.
@@ -81,6 +82,7 @@ GH_BIN = os.environ.get("GH_BIN", "gh")
 DOCKER_BIN = os.environ.get("DOCKER_BIN", "docker")
 # A blocked PR gets this many fix rounds, each by a fresh builder, before the run escalates to HEARTBEAT.
 MAX_RETRIES = 2
+NEW_WORK_FIX_ROUNDS = 4  # an onboarding or a new app is a lot of fresh content for the reviewers, so it gets more fix rounds
 CHECKS_TIMEOUT = 1200  # seconds to wait for the required checks, per round
 CHECKS_POLL = 15
 RETRY_DELAYS = (2, 8)  # seconds before the second and third tries of a command that is safe to repeat
@@ -416,23 +418,7 @@ LOADED_COMMIT = _run("git", "rev-parse", "--short", "HEAD")
 
 
 def _problems() -> list[str]:
-    """What would stop a run from shipping right now, checked before each build and by /ready. The egress proxy is
-    not here: egress.sh recreates it and proves it at the start of every build."""
-    problems = []
-    for name, cmd in (("docker", [DOCKER_BIN, "info"]), ("gh", [GH_BIN, "auth", "status"])):
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=READY_TIMEOUT)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            problems.append(f"{name}: {exc}")
-            continue
-        if result.returncode:
-            problems.append(f"{name}: {(result.stderr or result.stdout).strip()[-300:]}")
-    if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
-        problems.append("CLAUDE_CODE_OAUTH_TOKEN is not set (.env)")
-    free = shutil.disk_usage(FACTORY_ROOT.parent).free
-    if free < MIN_FREE_DISK:
-        problems.append(f"disk: {free // 2**30} GiB free, a run needs {MIN_FREE_DISK // 2**30}")
-    return problems
+    return readiness.problems(DOCKER_BIN, GH_BIN, FACTORY_ROOT.parent, MIN_FREE_DISK, READY_TIMEOUT)
 
 
 @functools.cache
@@ -479,6 +465,7 @@ class Work(NamedTuple):
     task: str
     scans: tuple[list[str], ...]
     onboarding: bool = False
+    fix_rounds: int = MAX_RETRIES
 
 
 def _work(target: Target, request: str, new: bool = False) -> Work:
@@ -488,10 +475,10 @@ def _work(target: Target, request: str, new: bool = False) -> Work:
     if target.repo is None:
         return Work(request, (SCAN_CMD,))
     if new:
-        return Work(NEW_APP_TASK.format(title=_first_line(request)[:60], request=request), (SCAN_CMD,))
+        return Work(NEW_APP_TASK.format(title=_first_line(request)[:60], request=request, review_standard=REVIEW_STANDARD), (SCAN_CMD,), fix_rounds=NEW_WORK_FIX_ROUNDS)
     _run("git", "fetch", "--quiet", "origin", target.base, cwd=target.hub, retry=True)
     if not _run("git", "ls-tree", "--name-only", f"origin/{target.base}", "--", ENV_PROOF, cwd=target.hub):  # no proof yet
-        return Work(ONBOARD_TASK.format(request=request), (SCAN_CMD, AGENT_CHECK_CMD), onboarding=True)
+        return Work(ONBOARD_TASK.format(request=request, review_standard=REVIEW_STANDARD), (SCAN_CMD, AGENT_CHECK_CMD), onboarding=True, fix_rounds=NEW_WORK_FIX_ROUNDS)
     proof = _run("git", "show", f"origin/{target.base}:{ENV_PROOF}", cwd=target.hub)
     if not proof.startswith("Status: pass"):
         raise RuntimeError(f"{ENV_PROOF} on {target.base} says this repo does not build or test here: {(proof.splitlines() or [''])[0][:200]}")
@@ -673,7 +660,12 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
             lf.write(f"===== review {lane.check} =====\n")
             lf.flush()
             prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}")
-            if _sandbox(workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model) is None:
+            log_path = LOG_DIR / f"{run_id}.log"
+            start = _log_size(log_path)
+            code = _sandbox(workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)
+            if code and _pause_for_usage_limit(_log_since(log_path, start)):
+                code = _sandbox(workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)  # once, after the reset
+            if code is None:
                 _log_action(run_id, "review_timed_out", lane=lane.check)
                 return None
             return _read_note(workdir, reviews.REVIEW_FILE)  # "" when missing or leaking a secret: no verdict
@@ -706,7 +698,7 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
     _set_heartbeat(pipeline_status="running", build_status="building", qa_gate_status="—")
     started = time.time()
     log_path = LOG_DIR / f"{run_id}.log"
-    start = len(log_path.read_text()) if log_path.exists() else 0
+    start = _log_size(log_path)
     with _checkout(f"{run_id}-{attempt}", branch, base=target.base if attempt == 0 else branch, target=target) as workdir, \
             open(log_path, "a") as lf:
         lf.write(f"===== attempt {attempt} =====\n")
@@ -722,7 +714,7 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
             raise AgentTimedOut(attempt)
         _log_action(run_id, "round_finished", attempt=attempt, exit_code=exit_code, seconds=round(time.time() - started, 1))
         if exit_code:
-            raise AgentFailed(exit_code, output=log_path.read_text()[start:][-LOG_TAIL:])
+            raise AgentFailed(exit_code, output=_log_since(log_path, start))
         _publish_notes(run_id, workdir)
         head = _push(branch, workdir, since, target)
         _log_action(run_id, "pushed", head=head)
@@ -731,19 +723,36 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
 
 _SLEEP = time.sleep  # swapped by tests, so waiting out a usage-limit pause takes no real time
 
+def _log_size(path: Path) -> int:
+    return path.stat().st_size if path.exists() else 0
+
+
+def _log_since(path: Path, start: int) -> str:
+    """The last LOG_TAIL characters of what was written to the log after byte offset `start` (_log_size)."""
+    return path.read_bytes()[start:].decode(errors="replace")[-LOG_TAIL:]
+
+
+def _pause_for_usage_limit(log_tail: str) -> bool:
+    """If `log_tail` shows the agent hit its Claude plan's usage limit, wait until it resets and return True; the
+    caller then retries once, and that retry does not consume a fix round. HEARTBEAT says "paused" meanwhile, then
+    gets back the status it had."""
+    paused = usage_limit_wait(log_tail)
+    if paused:
+        before = _heartbeat_fields().get("pipeline_status", "running")
+        _set_heartbeat(pipeline_status=f"paused: usage limit, resumes {paused[1]} UTC")
+        _SLEEP(paused[0])
+        _set_heartbeat(pipeline_status=before)
+    return bool(paused)
+
+
 def _build_round(run_id: str, attempt: int, prompt: str, branch: str, since: str, target: Target, scans: tuple[list[str], ...]) -> str:
-    """One build round. A failure that shows the agent hit its plan's usage limit pauses until it resets and
-    retries this same round once; that retry does not consume a fix round. Any other failure, or a second
-    failure during the retry, propagates like a bare `_build` failure."""
+    """One build round, retried once after a usage-limit pause. Any other failure, or a second failure during the
+    retry, propagates like a bare `_build` failure."""
     try:
         return _build(run_id, attempt, prompt, branch, since, target, scans)
     except AgentFailed as exc:
-        paused = usage_limit_wait(exc.output)
-        if paused is None:
+        if not _pause_for_usage_limit(exc.output):
             raise
-        wait, resume = paused
-        _set_heartbeat(pipeline_status=f"paused: usage limit, resumes {resume} UTC")
-        _SLEEP(wait)
         return _build(run_id, attempt, prompt, branch, since, target, scans)
 
 
@@ -764,7 +773,7 @@ def _run_agent(run_id: str, branch: str) -> None:
         target = _target(repo)
         work = _work(target, request, new=bool(run.get("new")))
         task = work.task  # what this run builds; for an onboarding run, the request is sent again once its PR merges
-        _update(run_id, task=task, request=request, onboarding=work.onboarding)
+        _update(run_id, task=task, request=request, onboarding=work.onboarding, fix_rounds=work.fix_rounds)
         head = _build_round(run_id, 0, _build_prompt(task, branch, run_id), branch, f"origin/{target.base}", target, work.scans)
         body = _pr_body(_load(run_id))
         title = (_first_line(task) or branch)[:72]
@@ -773,7 +782,7 @@ def _run_agent(run_id: str, branch: str) -> None:
         _log_action(run_id, "pr_opened", url=pr_url)
         # Each pass waits on the checks for `head`. The last pass only decides, because no fix rounds are left.
         findings_history = []
-        for attempt in range(1, MAX_RETRIES + 2):
+        for attempt in range(1, work.fix_rounds + 2):
             _update(run_id, status="qa")
             _set_heartbeat(pipeline_status="qa", build_status="ok", qa_gate_status="waiting")
             results, findings, not_run = _gate(run_id, target, branch, head, pr_url)
@@ -784,8 +793,8 @@ def _run_agent(run_id: str, branch: str) -> None:
             # A reviewer that crashed found nothing to fix, so a fix round would only feed the builder its error text.
             if sorted(not_run) == failed:
                 return _finish(run_id, "error", error=f"{', '.join(failed)} could not run its review; rerun the failed checks")
-            if attempt > MAX_RETRIES:
-                return _finish(run_id, "blocked", blocking_reason=f"{', '.join(failed)} still failing after {MAX_RETRIES} fix rounds")
+            if attempt > work.fix_rounds:
+                return _finish(run_id, "blocked", blocking_reason=f"{', '.join(failed)} still failing after {work.fix_rounds} fix rounds")
             findings_history.append({"round": attempt, "findings": findings})
             head = _build_round(run_id, attempt, _fix_prompt(task, findings_history, branch, run_id), branch, head, target, work.scans)
     except AgentFailed as exc:
@@ -936,7 +945,7 @@ async def heartbeat():
     return _heartbeat_fields()
 
 
-RUN_FIELDS = ("run_id", "status", "attempt", "branch", "repo", "pr_url", "queued_at", "started_at", "finished_at", "blocking_reason", "error")
+RUN_FIELDS = ("run_id", "status", "attempt", "fix_rounds", "branch", "repo", "pr_url", "queued_at", "started_at", "finished_at", "blocking_reason", "error")
 @app.get("/command")
 async def command():
     return HTMLResponse(Path(__file__).with_name("command.html").read_text())

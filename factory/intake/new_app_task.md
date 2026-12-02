@@ -4,6 +4,8 @@ Build a new app from the request below. The repository is empty apart from the f
 {request}
 --- end request ---
 
+{review_standard}
+
 Work in this order, all in this one change:
 1. `CLAUDE.md`, the spec, before any code. Decide and pin the stack with exact versions, the folder structure, the test
    strategy (which tests, which runner, which command) and the constraints. Write constraints as commands, not
