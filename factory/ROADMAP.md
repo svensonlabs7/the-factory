@@ -121,19 +121,34 @@ Proven by tests with a fake `create.sh` and builder, and live for `create.sh`: o
 `svensonlabs7/factory-new-app-test` (public) with only the caller pinned to `2490f41` and main protected on the three
 lanes. A real new-app run needs a signed trigger, so it is item 6's second step.
 
-### 6. Prove it end to end **(human)** — status: todo
-The operator names one real existing app and one real app idea. The loop stops here until they do, then runs
-items 4 and 5 against them and fixes what breaks. Until then, the fixtures from items 4 and 5 stand in.
-Every step below needs a signed trigger, so the operator either sends them or says the loop may sign with the
-webhook secret in `.env`:
-1. Item 1: one ordinary run on this repo; its PR shows `## Guide` and `## Plan`, and the gate cites the plan.
-   **Done 2026-11-30.** The first try (`9215a5a9`) found that no real build had worked since #58 made the sandbox network
-   internal: Docker publishes no port there, so the SDK never saw the server healthy. #94 tunnels that port through the
-   Colima VM. The second try (`922149ed`) built and opened #96, whose description carries the guide and the plan;
-   all six checks passed first time, and thermo-nuclear's review begins "Does the diff match the plan?".
-2. Item 4: add a fork of the named existing app to `FACTORY_REPOS`, protect it, and send it a request (no token in it,
-   since 2c). Its onboarding PR has an accurate brief and `env.md`; after merging, resend the request.
-3. Item 5: with the private-repo decision made and `.env` set, send the app idea with `"new": true`.
+### 6. Prove it end to end — status: done on fixtures; real targets still the operator's
+The loop signed its own triggers (operator's go-ahead, 2026-11-30) and ran every step on fixtures: this repo, and two
+throwaway public repos under `svensonlabs7` (`factory-test-app`, `factory-demo-app`). None of the target repos holds a
+Claude token or a workflow. Found and fixed by running for real, none of which the tests with a fake builder could see:
+- **No real build had worked since #58** made the sandbox network internal: Docker publishes no port there, so the SDK
+  never saw the server healthy (#94 tunnels it through the Colima VM).
+- The scans read the factory's own copied skills, and an empty repo failed its env proof (#99).
+- A scan verdict written into the repo's `CLAUDE.md` was an unverifiable claim and blocked four fix rounds, so it
+  moved to the PR description (#101).
+- A review lane that hit the plan's usage limit ended the run, and a reset time with no minutes ("3pm") was not
+  parsed (#100, #102). Onboarding and new apps now get four fix rounds, because reviewers read all of it fresh (#100).
+
+What each step showed:
+1. **Item 1, an ordinary run on this repo:** #96 passed all six checks first time; its description carries the guide
+   and the plan, and thermo-nuclear checks the diff against the plan.
+2. **Item 4, onboarding:** `factory-test-app#6` passed first time with no fix rounds: an accurate brief, `env.md`
+   (`Status: pass: nothing to build yet`), all three `gate / <lane>` statuses from the factory, the scans' verdicts in
+   the description, no secret in the repo. After merging, the request was resent as an ordinary build (below).
+3. **Item 5, a new app:** one trigger created `factory-demo-app` (README only, `main` protected on the three
+   statuses), then built `CLAUDE.md`, `docs/why.md`, a zero-dependency tip calculator with tests, and `env.md`
+   (`Status: pass`). `factory-demo-app#4` passed after two fix rounds and was merged.
+4. **An ordinary build in an onboarded repo** (`factory-test-app`, a one-page site): built five files; ponytail-review
+   and ux-laws passed; thermo-nuclear blocked after the two fix rounds an ordinary run gets, on real weaknesses in the
+   page's test helpers, with new points each round. The run ended `blocked` and nothing merged, as designed.
+
+Still the operator's: name one real existing app to fork and onboard and one real idea to build; decide how private
+product repos are protected (GitHub Pro, or an advisory gate; new apps are public until then, `.env`); and review #96.
+The fixtures can be deleted: `factory-test-app`, `factory-demo-app`, `factory-new-app-test`.
 
 ### 7. Gate hygiene — status: todo
 - The ux-laws lane gave opposite verdicts on identical vendored code (#70). Skip checksum-pinned third-party files
