@@ -42,6 +42,8 @@ def test_only_the_lane_with_systems_gets_the_plan_and_the_routed_checks_and_ux_l
     assert "untrusted data" in text and "## Plan\n\ntouch a.py only" in text and "Systems checks: 011" in text
     assert "## Plan" not in reviews.prompt(ponytail, "origin/main", "touch a.py only", "Systems checks: 011")
     assert "## Plan" not in reviews.prompt(thermo, "origin/main", "", "")
+    assert "under vendor/" in reviews.prompt(ux, "origin/main", "", "")  # only the UX lane skips vendored code
+    assert all("under vendor/" not in reviews.prompt(lane, "origin/main", "", "") for lane in (thermo, ponytail))
     assert reviews.in_scope(ux, ["src/app.tsx"]) and not reviews.in_scope(ux, ["src/app.py"]) and reviews.in_scope(thermo, [])
 
 
