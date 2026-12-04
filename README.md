@@ -6,6 +6,31 @@ Built on **OpenHands** and **Claude Code**. Engineering discipline comes from **
 diffs are kept minimal by **Ponytail**, and **Thermo-Nuclear** reviews every PR.
 Standalone: it shares no code or state with `the-machine`.
 
+## Sending work to the factory
+
+An operator sends work as a signed JSON POST to `/trigger`. See
+[`factory/intake/README.md`](./factory/intake/README.md) for how a request is signed.
+
+A change to this repo (no `repo` field):
+
+```json
+{"task": "Add a health-check endpoint to the intake service"}
+```
+
+A change to another allow-listed repo (`"repo": "owner/name"`). The first request for a repo
+onboards it instead of building the task; send the same request again once the onboarding PR
+merges:
+
+```json
+{"task": "Add a health endpoint", "repo": "svensonlabs7/some-app"}
+```
+
+A new app (`repo` plus `"new": true`, allowed only under `FACTORY_NEW_REPO_OWNER`):
+
+```json
+{"task": "A habit tracker for one person", "repo": "svensonlabs7/habits", "new": true}
+```
+
 ## Architecture
 
 ```
