@@ -150,10 +150,11 @@ Still the operator's: name one real existing app to fork and onboard and one rea
 product repos are protected (GitHub Pro, or an advisory gate; new apps are public until then, `.env`); and review #96.
 The fixtures can be deleted: `factory-test-app`, `factory-demo-app`, `factory-new-app-test`.
 
-### 7. Gate hygiene — status: todo
-- The ux-laws lane gave opposite verdicts on identical vendored code (#70). Skip checksum-pinned third-party files
-  (`vendor/*/CHECKSUMS.txt`) in the review lanes; the free scan still covers them.
-- Rerun `factory/qa/router_report.py` once about 20 more reviews have saved data, and apply its advice.
+### 7. Gate hygiene — status: half done
+- Done: the ux-laws lane's prompt says not to review files under `vendor/` (it judged identical vendored code both ways,
+  #70). The other two lanes still read vendored code: skipping it for them on a checksum file would trust a file the PR
+  can edit, and nothing here verifies the hashes against upstream.
+- Todo: rerun `factory/qa/router_report.py` once about 20 more reviews have saved data, and apply its advice.
 
 ## Operator-only, outside the loop
 - Run `infra/backup-secrets.sh` and store the result off this machine (the Backups gap stays open until then).
