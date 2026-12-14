@@ -4,8 +4,10 @@ import json
 import logging
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 
+RUN_FIELDS = ("run_id", "status", "attempt", "fix_rounds", "branch", "repo", "pr_url", "queued_at", "started_at", "finished_at", "blocking_reason", "error")
 PR_CACHE_TTL = 60  # seconds an open PR's state is reused; a merged or closed PR never changes, so it is kept for good
 _pr_cache: dict[str, tuple[float, dict]] = {}
 log = logging.getLogger("factory.intake")
@@ -34,6 +36,15 @@ def pr_state(url: str, gh: Callable[..., str]) -> Optional[dict]:
         return None
     _pr_cache[url] = (time.time(), pr)
     return pr
+
+
+def run_rows(runs: list[dict], gh: Callable[..., str]) -> list[dict]:
+    """Each run as the dashboard lists it, with its PR's state."""
+    urls = {run["pr_url"] for run in runs if run.get("pr_url")}
+    # Parallel, because after a restart the cache is empty and every PR needs its own gh call.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        prs = dict(zip(urls, pool.map(lambda url: pr_state(url, gh), urls)))
+    return [{**{key: run.get(key) for key in RUN_FIELDS}, "task": run.get("task", "")[:140], "pr": prs.get(run.get("pr_url"))} for run in runs]
 
 
 def rejection_counts(entries: list[dict]) -> dict:

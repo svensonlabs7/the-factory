@@ -118,7 +118,7 @@ reviewers see all of its content for the first time; the run record keeps its ow
 
 ## Building for a sprint board issue
 
-A trigger may carry `"issue": <n>`, an issue number in `FACTORY_BOARD_REPO` (without it set, `issue` is a 403). The
+A trigger may carry `"issue": <n>`, an issue number in `FACTORY_BOARD_REPO` (`factory/intake/board.py`; without it set, `issue` is a 403). The
 run comments on that issue as it goes, in the words the board's workflow moves Status on (`AGENTS.md` in the board repo):
 `Picking up.` when it starts, `PR open: <url>` when the PR opens, and a note when the gate passes. A run that stops
 comments why and adds the `blocked` label. The PR description says `Closes <board>#<n>`, so merging it closes the issue

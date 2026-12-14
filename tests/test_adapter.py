@@ -435,7 +435,7 @@ def board_calls(root):
 
 def test_a_run_for_a_board_issue_reports_each_step_on_it(adapter, monkeypatch):
     module, root, client = adapter
-    monkeypatch.setattr(module, "BOARD_REPO", "o/board")
+    monkeypatch.setattr(module.board, "REPO", "o/board")
     run_id = trigger(client, issue=12).json()["run_id"]
     assert wait_done(client, run_id)["status"] == "completed"
     assert board_calls(root) == [
@@ -448,7 +448,7 @@ def test_a_run_for_a_board_issue_reports_each_step_on_it(adapter, monkeypatch):
 
 def test_a_board_issue_whose_run_stops_is_labelled_blocked(adapter, monkeypatch):
     module, root, client = adapter
-    monkeypatch.setattr(module, "BOARD_REPO", "o/board")
+    monkeypatch.setattr(module.board, "REPO", "o/board")
     monkeypatch.setenv("FAKE_EXIT", "3")
     run_id = trigger(client, issue=12).json()["run_id"]
     assert wait_done(client, run_id)["status"] == "failed"
@@ -460,10 +460,17 @@ def test_a_board_issue_whose_run_stops_is_labelled_blocked(adapter, monkeypatch)
 
 def test_a_run_without_an_issue_leaves_the_board_alone(adapter, monkeypatch):
     module, root, client = adapter
-    monkeypatch.setattr(module, "BOARD_REPO", "o/board")
+    monkeypatch.setattr(module.board, "REPO", "o/board")
     assert wait_done(client, trigger(client).json()["run_id"])["status"] == "completed"
     assert board_calls(root) == []
     assert "o/board" not in (root.parent / "gh-state" / "body").read_text()
+
+
+def test_a_failed_board_update_is_logged_not_raised(adapter, monkeypatch, caplog):
+    module, _, _ = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    module.board.tell("false", {"issue": 12}, "PR open: x", blocked=True)
+    assert "Could not update board issue o/board#12" in caplog.text
 
 
 def test_an_issue_is_refused_when_no_board_is_configured(adapter):
