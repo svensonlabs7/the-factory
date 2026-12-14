@@ -41,7 +41,7 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import dashboard, readiness, reviews
+from factory.intake import board, dashboard, readiness, reviews
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -229,6 +229,8 @@ class TriggerPayload(BaseModel):
     repo: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")
     # Create `repo` as a new app first. Allowed only under FACTORY_NEW_REPO_OWNER.
     new: bool = False
+    # The sprint board issue this build is for, in FACTORY_BOARD_REPO (factory/intake/board.py).
+    issue: Optional[int] = Field(default=None, ge=1)
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +348,7 @@ def _restore_notes(workdir: Path, run: dict) -> None:
 def _pr_body(run: dict) -> str:
     """The PR description: the task, what the scans said, then each note under its heading, in NOTES order."""
     body = f"Factory build {run['run_id']}\n\nTask: {run['task'][:200]}"
+    body += board.pr_line(run)
     if run.get("scans"):
         body += "\n\nRead before the sandbox started: " + ", ".join(f"{name.replace('_', ' ')} {verdict}" for name, verdict in run["scans"].items())
     for name in NOTES:
@@ -607,17 +610,19 @@ def _fix_prompt(task: str, findings_history: list[dict], branch: str, run_id: st
 
 
 def _finish(run_id: str, status: str, **fields) -> None:
-    build_status = "ok" if _load(run_id)["status"] == "qa" else status  # a run that reached QA had built fine
+    run = _load(run_id)
+    pr_url = run.get("pr_url")
+    reason = fields.get("blocking_reason") or fields.get("error") or (f"exit code {fields['exit_code']}" if "exit_code" in fields else "")
     pipeline, qa_gate = OUTCOMES[status]
     heartbeat = dict(
         pipeline_status=pipeline,
-        build_status=build_status,
+        build_status="ok" if run["status"] == "qa" else status,  # a run that reached QA had built fine
         qa_gate_status=qa_gate,
-        blocking_reason=fields.get("blocking_reason") or fields.get("error") or "—",
+        blocking_reason=reason or "—",
     )
-    pr_url = _load(run_id).get("pr_url")
     if pr_url and status != "completed":
         heartbeat["last_pr_blocked"] = pr_url
+    board.finish(GH_BIN, run, status, reason)
     _set_heartbeat(**heartbeat)
     _log_action(run_id, "finished", status=status)
     _update(run_id, status=status, finished_at=time.time(), **fields)  # last, so a poller that sees the final status sees the heartbeat and action log too
@@ -762,6 +767,7 @@ def _run_agent(run_id: str, branch: str) -> None:
     _set_heartbeat(last_run=f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} ({', '.join(filter(None, (run_id, repo)))})", blocking_reason="—")
 
     log.info("Starting the sandboxed agent for run %s", run_id)
+    board.tell(GH_BIN, run, f"Picking up. Factory run {run_id} is building this on {branch}.")
 
     try:
         # Fail before the build spends plan usage on work that could not be pushed or turned into a PR.
@@ -779,6 +785,7 @@ def _run_agent(run_id: str, branch: str) -> None:
         pr_url = _run(GH_BIN, "pr", "create", *target.gh, "--head", branch, "--base", target.base, "--title", title, "--body", body)
         _update(run_id, pr_url=pr_url)
         _log_action(run_id, "pr_opened", url=pr_url)
+        board.tell(GH_BIN, run, f"PR open: {pr_url}")
         # Each pass waits on the checks for `head`. The last pass only decides, because no fix rounds are left.
         findings_history = []
         for attempt in range(1, work.fix_rounds + 2):
@@ -885,6 +892,8 @@ async def trigger(request: Request):
             repo = None
         if not _repo_allowed(repo, payload.new):
             raise HTTPException(status_code=403, detail="repo not allowed")
+        if payload.issue and not board.REPO:  # 403 like an unlisted repo: the operator has not allowed this target
+            raise HTTPException(status_code=403, detail="no board configured")
     except HTTPException as exc:
         # A 422's detail echoes the rejected input, so it is logged as a fixed string.
         _log_rejection(request, "Invalid payload" if exc.status_code == 422 else exc.detail, exc.status_code != 429)
@@ -892,7 +901,7 @@ async def trigger(request: Request):
 
     run_id = str(uuid.uuid4())[:8]
     branch = payload.branch or f"factory/{run_id}"
-    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new)
+    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new, issue=payload.issue)
     _log_action(run_id, "queued")
 
     log.info("Queued run %s: branch=%s", run_id, branch)
@@ -944,7 +953,6 @@ async def heartbeat():
     return _heartbeat_fields()
 
 
-RUN_FIELDS = ("run_id", "status", "attempt", "fix_rounds", "branch", "repo", "pr_url", "queued_at", "started_at", "finished_at", "blocking_reason", "error")
 @app.get("/command")
 async def command():
     return HTMLResponse(Path(__file__).with_name("command.html").read_text())
@@ -960,16 +968,9 @@ def command_data():
     """Everything the dashboard shows. A plain def, so FastAPI runs it in a worker thread and gh never blocks the loop."""
     runs = sorted(_runs(), key=lambda run: run.get("queued_at", 0), reverse=True)
     pending, today = _capacity(runs)
-    urls = {run["pr_url"] for run in runs if run.get("pr_url")}
-    # Parallel, because after a restart the cache is empty and every PR needs its own gh call.
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        prs = dict(zip(urls, pool.map(lambda url: dashboard.pr_state(url, functools.partial(_run, GH_BIN)), urls)))
     return {
         "now": time.time(),
-        "runs": [
-            {**{key: run.get(key) for key in RUN_FIELDS}, "task": run.get("task", "")[:140], "pr": prs.get(run.get("pr_url"))}
-            for run in runs
-        ],
+        "runs": dashboard.run_rows(runs, functools.partial(_run, GH_BIN)),
         "heartbeat": _heartbeat_fields(),
         "rejections": dashboard.rejection_counts(_read_jsonl(LOG_DIR / "rejected.jsonl")),
         "limits": {

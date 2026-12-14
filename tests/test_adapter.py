@@ -429,6 +429,55 @@ def test_runs_are_serialized_in_arrival_order(adapter, monkeypatch):
     assert b["started_at"] >= a["finished_at"]
 
 
+def board_calls(root):
+    return [c for c in (root.parent / "gh-state" / "calls.log").read_text().splitlines() if c.startswith("issue ")]
+
+
+def test_a_run_for_a_board_issue_reports_each_step_on_it(adapter, monkeypatch):
+    module, root, client = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    run_id = trigger(client, issue=12).json()["run_id"]
+    assert wait_done(client, run_id)["status"] == "completed"
+    assert board_calls(root) == [
+        f"issue comment 12 -R o/board --body Picking up. Factory run {run_id} is building this on factory/{run_id}.",
+        "issue comment 12 -R o/board --body PR open: https://example.invalid/pull/1",
+        "issue comment 12 -R o/board --body The gate passed: https://example.invalid/pull/1 is ready to merge.",
+    ]
+    assert "\n\nCloses o/board#12" in (root.parent / "gh-state" / "body").read_text()
+
+
+def test_a_board_issue_whose_run_stops_is_labelled_blocked(adapter, monkeypatch):
+    module, root, client = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    monkeypatch.setenv("FAKE_EXIT", "3")
+    run_id = trigger(client, issue=12).json()["run_id"]
+    assert wait_done(client, run_id)["status"] == "failed"
+    assert board_calls(root)[1:] == [
+        f"issue comment 12 -R o/board --body Factory run {run_id} stopped (failed): exit code 3",
+        "issue edit 12 -R o/board --add-label blocked",
+    ]
+
+
+def test_a_run_without_an_issue_leaves_the_board_alone(adapter, monkeypatch):
+    module, root, client = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    assert wait_done(client, trigger(client).json()["run_id"])["status"] == "completed"
+    assert board_calls(root) == []
+    assert "o/board" not in (root.parent / "gh-state" / "body").read_text()
+
+
+def test_a_failed_board_update_is_logged_not_raised(adapter, monkeypatch, caplog):
+    module, _, _ = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    module.board.tell("false", {"issue": 12}, "PR open: x", blocked=True)
+    assert "Could not update board issue o/board#12" in caplog.text
+
+
+def test_an_issue_is_refused_when_no_board_is_configured(adapter):
+    _, _, client = adapter
+    assert trigger(client, issue=12).status_code == 403
+
+
 def test_failed_agent_reports_exit_code_and_publishes_nothing(adapter, monkeypatch):
     _, root, client = adapter
     monkeypatch.setenv("FAKE_EXIT", "3")
