@@ -77,6 +77,9 @@ ONBOARD_TASK = (Path(__file__).with_name("onboard_task.md")).read_text()
 NEW_REPO_OWNER = os.environ.get("FACTORY_NEW_REPO_OWNER", "").lower()
 NEW_REPO_VISIBILITY = os.environ.get("FACTORY_NEW_REPO_VISIBILITY", "private")
 CREATE_CMD = shlex.split(os.environ.get("FACTORY_CREATE_CMD", f"{FACTORY_ROOT}/factory/qa/create.sh"))
+# The sprint board's repo, "owner/name". A trigger's "issue" is an issue number there, and the run comments its progress
+# on it in the words the board's workflow moves Status on. The factory only writes to the board, never reads from it.
+BOARD_REPO = os.environ.get("FACTORY_BOARD_REPO", "")
 NEW_APP_TASK = (Path(__file__).with_name("new_app_task.md")).read_text()
 GH_BIN = os.environ.get("GH_BIN", "gh")
 DOCKER_BIN = os.environ.get("DOCKER_BIN", "docker")
@@ -229,6 +232,8 @@ class TriggerPayload(BaseModel):
     repo: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")
     # Create `repo` as a new app first. Allowed only under FACTORY_NEW_REPO_OWNER.
     new: bool = False
+    # The sprint board issue this build is for, in BOARD_REPO.
+    issue: Optional[int] = Field(default=None, ge=1)
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +351,9 @@ def _restore_notes(workdir: Path, run: dict) -> None:
 def _pr_body(run: dict) -> str:
     """The PR description: the task, what the scans said, then each note under its heading, in NOTES order."""
     body = f"Factory build {run['run_id']}\n\nTask: {run['task'][:200]}"
+    if run.get("issue"):
+        # An onboarding PR is only the first step of the issue's work, so merging it must not close the issue.
+        body += f"\n\n{'Part of' if run.get('onboarding') else 'Closes'} {BOARD_REPO}#{run['issue']}"
     if run.get("scans"):
         body += "\n\nRead before the sandbox started: " + ", ".join(f"{name.replace('_', ' ')} {verdict}" for name, verdict in run["scans"].items())
     for name in NOTES:
@@ -606,7 +614,27 @@ def _fix_prompt(task: str, findings_history: list[dict], branch: str, run_id: st
     return _build_prompt(FIX_TASK_TEMPLATE.format(user_task=task, findings=rendered), branch, run_id)
 
 
+def _tell_board(run_id: str, text: str, blocked: bool = False) -> None:
+    """Comment on the run's board issue, and label it blocked if asked. The board's workflow moves Status from these.
+    Best effort: the board is a view of the work, so a failure here is logged and never stops the run."""
+    issue = _load(run_id).get("issue")
+    if not issue:
+        return
+    try:
+        _run(GH_BIN, "issue", "comment", str(issue), "-R", BOARD_REPO, "--body", text, retry=True)
+        if blocked:
+            _run(GH_BIN, "issue", "edit", str(issue), "-R", BOARD_REPO, "--add-label", "blocked", retry=True)
+    except Exception:
+        log.exception("Run %s could not update board issue #%s", run_id, issue)
+
+
 def _finish(run_id: str, status: str, **fields) -> None:
+    pr_url = _load(run_id).get("pr_url")
+    if status == "completed":
+        _tell_board(run_id, f"The gate passed: {pr_url} is ready to merge.")
+    else:
+        reason = fields.get("blocking_reason") or fields.get("error") or f"exit code {fields.get('exit_code')}"
+        _tell_board(run_id, f"Factory run {run_id} stopped ({status}): {reason[:300]}", blocked=True)
     build_status = "ok" if _load(run_id)["status"] == "qa" else status  # a run that reached QA had built fine
     pipeline, qa_gate = OUTCOMES[status]
     heartbeat = dict(
@@ -615,7 +643,6 @@ def _finish(run_id: str, status: str, **fields) -> None:
         qa_gate_status=qa_gate,
         blocking_reason=fields.get("blocking_reason") or fields.get("error") or "—",
     )
-    pr_url = _load(run_id).get("pr_url")
     if pr_url and status != "completed":
         heartbeat["last_pr_blocked"] = pr_url
     _set_heartbeat(**heartbeat)
@@ -762,6 +789,7 @@ def _run_agent(run_id: str, branch: str) -> None:
     _set_heartbeat(last_run=f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} ({', '.join(filter(None, (run_id, repo)))})", blocking_reason="—")
 
     log.info("Starting the sandboxed agent for run %s", run_id)
+    _tell_board(run_id, f"Picking up. Factory run {run_id} is building this on {branch}.")
 
     try:
         # Fail before the build spends plan usage on work that could not be pushed or turned into a PR.
@@ -779,6 +807,7 @@ def _run_agent(run_id: str, branch: str) -> None:
         pr_url = _run(GH_BIN, "pr", "create", *target.gh, "--head", branch, "--base", target.base, "--title", title, "--body", body)
         _update(run_id, pr_url=pr_url)
         _log_action(run_id, "pr_opened", url=pr_url)
+        _tell_board(run_id, f"PR open: {pr_url}")
         # Each pass waits on the checks for `head`. The last pass only decides, because no fix rounds are left.
         findings_history = []
         for attempt in range(1, work.fix_rounds + 2):
@@ -885,6 +914,8 @@ async def trigger(request: Request):
             repo = None
         if not _repo_allowed(repo, payload.new):
             raise HTTPException(status_code=403, detail="repo not allowed")
+        if payload.issue and not BOARD_REPO:
+            raise HTTPException(status_code=403, detail="no board configured")
     except HTTPException as exc:
         # A 422's detail echoes the rejected input, so it is logged as a fixed string.
         _log_rejection(request, "Invalid payload" if exc.status_code == 422 else exc.detail, exc.status_code != 429)
@@ -892,7 +923,7 @@ async def trigger(request: Request):
 
     run_id = str(uuid.uuid4())[:8]
     branch = payload.branch or f"factory/{run_id}"
-    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new)
+    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new, issue=payload.issue)
     _log_action(run_id, "queued")
 
     log.info("Queued run %s: branch=%s", run_id, branch)

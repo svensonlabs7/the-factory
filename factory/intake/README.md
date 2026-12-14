@@ -116,6 +116,21 @@ repo"). Run `factory/qa/protect.sh owner/name` once so the statuses it posts are
 A run that onboards a repo or builds a new app gets four fix rounds instead of two (`NEW_WORK_FIX_ROUNDS`), because the
 reviewers see all of its content for the first time; the run record keeps its own `fix_rounds` for the dashboard.
 
+## Building for a sprint board issue
+
+A trigger may carry `"issue": <n>`, an issue number in `FACTORY_BOARD_REPO` (without it set, `issue` is a 403). The
+run comments on that issue as it goes, in the words the board's workflow moves Status on (`AGENTS.md` in the board repo):
+`Picking up.` when it starts, `PR open: <url>` when the PR opens, and a note when the gate passes. A run that stops
+comments why and adds the `blocked` label. The PR description says `Closes <board>#<n>`, so merging it closes the issue
+(`Part of` for an onboarding PR, which is only the first step). The factory only writes to the board and never reads
+it: the task is still the trigger's text, so a long spec goes in `task` (it has no length limit; the PR description
+shows its first 200 characters). A failed board update is logged and never stops the run.
+
+```bash
+FACTORY_BOARD_REPO=svensonlabs7/sprint-hub   # in .env
+BODY='{"task": "Add a health endpoint", "repo": "svensonlabs7/some-app", "issue": 12}'
+```
+
 ## Building a new app
 
 A trigger with `"new": true` and a `repo` that does not exist yet creates it and builds the app:
