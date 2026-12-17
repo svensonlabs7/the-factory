@@ -27,5 +27,11 @@ node_modules/
 # Factory run logs
 .factory-logs/
 
+# Video engine build cache: regenerable from script.json (local Kokoro TTS)
+knowledge/videos/*/voice/
+knowledge/videos/*/*/voice/
+knowledge/videos/*/stills/
+knowledge/videos/*/*/stills/
+
 # Live heartbeat: the adapter creates it from HEARTBEAT.template.md and rewrites it constantly
 /HEARTBEAT.md
