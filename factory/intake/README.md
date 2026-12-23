@@ -10,7 +10,7 @@ Receives task payloads via HTTP and runs **Claude Code** on them inside an OpenH
 | `GET` | `/status/:run_id` | Poll run state |
 | `GET` | `/heartbeat` | `HEARTBEAT.md`'s status table as JSON, field name to current value |
 | `GET` | `/health` | Liveness check, runs in flight, and the commit loaded |
-| `GET` | `/ready` | 200 when a run could ship now; 503 lists what is wrong (Docker, `gh` login, Claude token, disk) |
+| `GET` | `/ready` | 200 when a run could ship now; 503 lists what is wrong (Docker, `gh` login and its push access to this repo, Claude token, disk) |
 | `GET` | `/command` | Command, the operations dashboard (`command.html`, read from disk per request). `/` redirects here |
 | `GET` | `/command/data` | The dashboard's JSON: every run (newest first, task cut to 140 characters), each PR's state and checks, the heartbeat table, rejections by reason over 24 h, and the limits with the same pending and 24 h counts `/trigger` enforces |
 
@@ -139,11 +139,12 @@ reviewers see all of its content for the first time; the run record keeps its ow
 
 A trigger may carry `"issue": <n>`, an issue number in `FACTORY_BOARD_REPO` (`factory/intake/board.py`; without it set, `issue` is a 403). The
 run comments on that issue as it goes, in the words the board's workflow moves Status on (`AGENTS.md` in the board repo):
-`Picking up.` when it starts, `PR open: <url>` when the PR opens, and a note when the gate passes. A run that stops
+`Picking up.` when it starts (which also removes a `blocked` label an earlier run left, since the board moves to Blocked
+only when the label is added), `PR open: <url>` when the PR opens, and a note when the gate passes. A run that stops
 comments why and adds the `blocked` label. The PR description says `Closes <board>#<n>`, so merging it closes the issue
 (`Part of` for an onboarding PR, which is only the first step). The factory only writes to the board and never reads
 it: the task is still the trigger's text, so a long spec goes in `task` (it has no length limit; the PR description
-shows its first 200 characters). A failed board update is logged and never stops the run.
+shows its first 200 characters). A failed board update is logged with `gh`'s reason and never stops the run.
 
 ```bash
 FACTORY_BOARD_REPO=svensonlabs7/sprint-hub   # in .env
@@ -199,8 +200,9 @@ asks whether the diff matches it. A PR with no plan heading (a person's) gets no
 ## The off-machine alert
 
 `beacon.sh`, run by `com.svenson.factory-beacon.plist` every 10 minutes, stamps the repo variable `FACTORY_ALIVE_AT` while
-`/ready` answers 200, so the alert also fires when the adapter is up but cannot ship (Docker down, `gh` logged out, no
-Claude token, under 5 GiB free). A run checks the same things before it builds and ends as `error` if any fails.
+`/ready` answers 200, so the alert also fires when the adapter is up but cannot ship (Docker down, `gh` logged out or
+switched to an account that cannot push here, no Claude token, under 5 GiB free). A run checks the same things before it builds, with push
+access to the repo it builds for, and ends as `error` if any fails.
 `.github/workflows/watchdog.yml` runs every 15 minutes on GitHub and fails when the stamp is over 30 minutes old. GitHub emails a failed scheduled run to whoever last changed that workflow's schedule. The beacon uses the
 host's `gh` login, which needs write access to the repo's Actions variables (the owner's token has it).
 

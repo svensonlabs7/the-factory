@@ -384,8 +384,8 @@ def _run(*cmd: str, cwd: Path = FACTORY_ROOT, retry: bool = False) -> str:
 LOADED_COMMIT = _run("git", "rev-parse", "--short", "HEAD")
 
 
-def _problems() -> list[str]:
-    return readiness.problems(DOCKER_BIN, GH_BIN, FACTORY_ROOT.parent, MIN_FREE_DISK, READY_TIMEOUT)
+def _problems(repo: Optional[str]) -> list[str]:
+    return readiness.problems(DOCKER_BIN, GH_BIN, FACTORY_ROOT.parent, MIN_FREE_DISK, READY_TIMEOUT, repo)
 
 
 @functools.cache
@@ -729,11 +729,11 @@ def _run_agent(run_id: str, branch: str) -> None:
     _set_heartbeat(last_run=f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} ({', '.join(filter(None, (run_id, repo)))})", blocking_reason="—")
 
     log.info("Starting the sandboxed agent for run %s", run_id)
-    board.tell(GH_BIN, run, f"Picking up. Factory run {run_id} is building this on {branch}.")
+    board.tell(GH_BIN, run, f"Picking up. Factory run {run_id} is building this on {branch}.", blocked=False)
 
     try:
         # Fail before the build spends plan usage on work that could not be pushed or turned into a PR.
-        if problems := _problems():
+        if problems := _problems(None if run.get("new") else repo or _home_repo()):  # a new app's repo may not exist yet
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
         if run.get("new"):
             _run(*CREATE_CMD, run["repo"], NEW_REPO_VISIBILITY)  # create, or finish a creation that stopped part-way
@@ -899,7 +899,7 @@ def health():
 def ready():
     """Readiness, as opposed to /health's liveness: the beacon stamps only while this is 200, so the watchdog alerts
     when the factory is up but cannot deliver."""
-    if problems := _problems():
+    if problems := _problems(_home_repo()):
         return JSONResponse(status_code=503, content={"ready": False, "problems": problems})
     return {"ready": True}
 

@@ -38,7 +38,8 @@ def authenticate(body: bytes, headers: Headers, secrets: list[str], replay_dir: 
     """Reject a request unless it is signed, fresh and new. The order matters: nothing is recorded for a request
     that is not validly signed, so a stranger cannot fill the replay store."""
     timestamp, signed = headers.get("X-Factory-Timestamp", ""), headers.get("X-Hub-Signature-256", "")
-    if not any(hmac.compare_digest(signature(body, timestamp, secret), signed) for secret in secrets):
+    # As bytes, since compare_digest raises on a str that is not ASCII.
+    if not any(hmac.compare_digest(signature(body, timestamp, secret).encode(), signed.encode()) for secret in secrets):
         raise HTTPException(status_code=401, detail="Invalid signature")
     if not timestamp.isdigit() or abs(time.time() - int(timestamp)) > REPLAY_WINDOW:
         raise HTTPException(status_code=401, detail="Stale request")
