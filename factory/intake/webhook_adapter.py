@@ -14,8 +14,6 @@ Endpoints:
 
 import fcntl
 import functools
-import hashlib
-import hmac
 import json
 import logging
 import os
@@ -37,11 +35,10 @@ from typing import NamedTuple, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import board, dashboard, readiness, reviews
+from factory.intake import auth, board, dashboard, readiness, reviews
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -103,7 +100,6 @@ REVIEW_NOT_RUN = reviews.REVIEW_NOT_RUN  # what a review says when its reviewer 
 LOG_DIR = FACTORY_ROOT / ".factory-logs"
 MAX_PENDING = 5  # /trigger answers 429 while this many runs are queued, running or in QA
 MAX_RUNS_PER_DAY = 30  # ... or once this many were queued in the last 24 hours
-REPLAY_WINDOW = 300  # a request is valid within this many seconds of its own timestamp, before or after
 REPLAY_DIR = LOG_DIR / "replay"
 REJECTION_WINDOW = 3600  # seconds of rejections counted ...
 REJECTION_BURST = 20  # ... and how many of them raise an open incident in HEARTBEAT.md
@@ -231,37 +227,13 @@ class TriggerPayload(BaseModel):
     new: bool = False
     # The sprint board issue this build is for, in FACTORY_BOARD_REPO (factory/intake/board.py).
     issue: Optional[int] = Field(default=None, ge=1)
+    # An issue in this repo that the run's PR closes when it merges (send.sh --issue), so only for a run on this repo.
+    closes: Optional[int] = Field(default=None, ge=1)
 
 
 # ---------------------------------------------------------------------------
-# HMAC verification
+# Capacity
 # ---------------------------------------------------------------------------
-
-def _verify_signature(body: bytes, timestamp: str, sig_header: str) -> bool:
-    """Return True if X-Hub-Signature-256 is the HMAC of "<timestamp>.<body>" under any configured secret. As bytes, since a str that is not ASCII raises."""
-    message = f"{timestamp}.".encode() + body
-    return any(
-        hmac.compare_digest(b"sha256=" + hmac.new(secret.encode(), message, hashlib.sha256).hexdigest().encode(), (sig_header or "").encode())
-        for secret in WEBHOOK_SECRETS
-    )
-
-
-def _replayed(signature: str, timestamp: int) -> bool:
-    """Remember a verified signature until its request goes stale. True if it was already used.
-    One file per signature, so the memory survives a restart and the create is atomic. The file's mtime is the
-    request's own timestamp, so it is pruned exactly when the request stops being valid, even a future-dated one."""
-    cutoff = time.time() - REPLAY_WINDOW
-    for seen in REPLAY_DIR.iterdir():
-        if seen.stat().st_mtime < cutoff:
-            seen.unlink(missing_ok=True)
-    record = REPLAY_DIR / signature.removeprefix("sha256=")
-    try:
-        record.touch(exist_ok=False)
-    except FileExistsError:
-        return True
-    os.utime(record, (timestamp, timestamp))
-    return False
-
 
 def _runs() -> list[dict]:
     return [json.loads(meta.read_text()) for meta in LOG_DIR.glob("*.meta.json")]
@@ -280,18 +252,6 @@ def _check_capacity() -> None:
     pending, today = _capacity(_runs())
     if pending >= MAX_PENDING or today >= MAX_RUNS_PER_DAY:
         raise HTTPException(status_code=429, detail="Too many runs")
-
-
-def _authenticate(body: bytes, headers: Headers) -> None:
-    """Reject a request unless it is signed, fresh and new. The order matters: nothing is recorded for a request
-    that is not validly signed, so a stranger cannot fill the replay store."""
-    timestamp, signature = headers.get("X-Factory-Timestamp", ""), headers.get("X-Hub-Signature-256", "")
-    if not _verify_signature(body, timestamp, signature):
-        raise HTTPException(status_code=401, detail="Invalid signature")
-    if not timestamp.isdigit() or abs(time.time() - int(timestamp)) > REPLAY_WINDOW:
-        raise HTTPException(status_code=401, detail="Stale request")
-    if _replayed(signature, int(timestamp)):
-        raise HTTPException(status_code=401, detail="Replayed request")
 
 
 # ---------------------------------------------------------------------------
@@ -348,6 +308,8 @@ def _restore_notes(workdir: Path, run: dict) -> None:
 def _pr_body(run: dict) -> str:
     """The PR description: the task, what the scans said, then each note under its heading, in NOTES order."""
     body = f"Factory build {run['run_id']}\n\nTask: {run['task'][:200]}"
+    if run.get("closes"):
+        body += f"\n\nCloses #{run['closes']}"
     body += board.pr_line(run)
     if run.get("scans"):
         body += "\n\nRead before the sandbox started: " + ", ".join(f"{name.replace('_', ' ')} {verdict}" for name, verdict in run["scans"].items())
@@ -881,7 +843,7 @@ async def trigger(request: Request):
     body = await request.body()
 
     try:
-        _authenticate(body, request.headers)
+        auth.authenticate(body, request.headers, WEBHOOK_SECRETS, REPLAY_DIR)
         _check_capacity()
         try:
             payload = TriggerPayload(**json.loads(body))
@@ -894,6 +856,8 @@ async def trigger(request: Request):
             raise HTTPException(status_code=403, detail="repo not allowed")
         if payload.issue and not board.REPO:  # 403 like an unlisted repo: the operator has not allowed this target
             raise HTTPException(status_code=403, detail="no board configured")
+        if payload.closes and repo:
+            raise HTTPException(status_code=422, detail="closes names an issue in this repo, so it cannot go with another repo")
     except HTTPException as exc:
         # A 422's detail echoes the rejected input, so it is logged as a fixed string.
         _log_rejection(request, "Invalid payload" if exc.status_code == 422 else exc.detail, exc.status_code != 429)
@@ -901,7 +865,7 @@ async def trigger(request: Request):
 
     run_id = str(uuid.uuid4())[:8]
     branch = payload.branch or f"factory/{run_id}"
-    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new, issue=payload.issue)
+    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new, issue=payload.issue, closes=payload.closes)
     _log_action(run_id, "queued")
 
     log.info("Queued run %s: branch=%s", run_id, branch)

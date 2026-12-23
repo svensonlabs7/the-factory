@@ -2,7 +2,7 @@
 
 Track: A. Resilience of calls · Status: proven · Updated: 2026-10-18
 
-Triggers: lines `X-Hub-Signature|_verify_signature|X-Factory-Timestamp|(?i:webhook|\bhmac\b)`
+Triggers: lines `X-Hub-Signature|X-Factory-Timestamp|(?i:webhook|\bhmac\b)`
 
 ## What it is
 A webhook is an HTTP request one system sends another when something happens, so the receiver does not have to poll. The receiver's URL is public, so it must prove each request is genuine, fresh and new:
@@ -32,8 +32,8 @@ Receiving: whenever another system must start work here, and polling would be sl
 - [ ] **Can the secret rotate without an outage?** · Applies when: the diff adds a signing secret. · Block if: only one secret can be valid at a time.
 
 ## In the factory
-- `factory/intake/webhook_adapter.py:190-196` (`_verify_signature`): HMAC-SHA256 over `"<timestamp>." + raw body`, with `hmac.compare_digest`, under the current or previous secret (`WEBHOOK_SECRETS`, `:49`). Right.
-- `factory/intake/webhook_adapter.py:235-245` (`_authenticate`), `:74`: a 5-minute timestamp window, plus an atomic replay record per signature (`_replayed`). Right.
+- `factory/intake/auth.py:15-17,42` (`signature`, `authenticate`): HMAC-SHA256 over `"<timestamp>." + raw body`, with `hmac.compare_digest`, under the current or previous secret (`WEBHOOK_SECRETS` in the adapter). Right.
+- `factory/intake/auth.py:37-47` (`authenticate`): a 5-minute timestamp window, plus an atomic replay record per signature (`_replayed`). Right.
 - `factory/intake/webhook_adapter.py:44-47`: the service refuses to start without a secret. Right.
 - `factory/intake/webhook_adapter.py:608-618`: `/trigger` records the run, submits it to the worker and answers `202` straight away (2 ms in the proof). Right.
 - `factory/intake/webhook_adapter.py:180-183` (`TriggerPayload`): `branch` must match `^factory/...`, so a caller can never target `main`. Right.

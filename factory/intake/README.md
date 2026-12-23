@@ -53,6 +53,25 @@ You are in a git repository on branch factory/<run_id>. When you are done, run: 
 Do not push or open a PR, and skip any playbook step that does. The factory publishes your branch.
 ```
 
+## Sending a task
+
+On the factory's machine, with the adapter running:
+
+```bash
+factory/intake/send.sh "Add a health-check endpoint to the intake service"
+factory/intake/send.sh "Add a health endpoint" --repo svensonlabs7/some-app
+factory/intake/send.sh --issue 88      # the code block under the issue's "Proposed task" heading
+```
+
+It shows the exact task (control and invisible characters escaped), asks, signs it with the secret in `.env` and prints
+the run id. Without a terminal it refuses, so the autonomous build loop cannot use it. `--issue` refuses an issue whose
+author is not in `FACTORY_OPERATORS`, comments the run id on the issue, and sends `"closes": <N>`, which puts
+`Closes #<N>` in the PR description. `closes` is only for this repo's issues; with another `repo` it is a 422.
+
+```bash
+FACTORY_OPERATORS=svensonlabs7,samson-schirmer   # in .env; read on each send, so no restart
+```
+
 ## Running locally
 
 ```bash
@@ -60,7 +79,7 @@ export FACTORY_WEBHOOK_SECRET=$(openssl rand -hex 32)
 uv run --with fastapi --with uvicorn -- uvicorn factory.intake.webhook_adapter:app --port 7654
 ```
 
-Requests must carry `X-Factory-Timestamp` (Unix seconds) and `X-Hub-Signature-256` (the HMAC of `<timestamp>.<body>`), or they get 401. Sending the same signed request twice also gets 401:
+Requests must carry `X-Factory-Timestamp` (Unix seconds) and `X-Hub-Signature-256` (the HMAC of `<timestamp>.<body>`), or they get 401. Sending the same signed request twice also gets 401. `send.sh` handles this. By hand:
 
 ```bash
 BODY='{"task": "Add a health-check endpoint to the intake service"}'
@@ -215,6 +234,7 @@ The old secret stays valid for as long as `FACTORY_WEBHOOK_SECRET_PREVIOUS` is s
 |----------|---------|-------------|
 | `FACTORY_WEBHOOK_SECRET` | *(required)* | HMAC secret for signature verification |
 | `FACTORY_WEBHOOK_SECRET_PREVIOUS` | *(unset)* | Old secret still accepted during a rotation. Empty means none |
+| `FACTORY_OPERATORS` | *(unset)* | GitHub logins whose issues `send.sh --issue` may send, comma separated. Empty means none |
 | `FACTORY_ROOT` | `/Users/labs/projects/the-factory` | Checkout the service runs from. Tests point it at a temporary repo |
 | `CLAUDE_CODE_OAUTH_TOKEN` | *(required for real runs)* | Pro plan token from `claude setup-token`. Forwarded into the sandbox |
 | `FACTORY_AGENT_CMD` | `uv run -q --script factory/build/run_agent.py` | Command that runs the agent. Called as `<command> <workdir> <prompt> <timeout-seconds>` |

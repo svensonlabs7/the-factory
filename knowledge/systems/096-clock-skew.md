@@ -36,7 +36,7 @@ The cheap rules: monotonic clocks for durations, NTP on every host, windows wide
 - [ ] **Are synchronized clocks a stated dependency?** · Applies when: the diff depends on two hosts agreeing on time (expiry, leases, signatures). · Block if: nothing ensures NTP on those hosts, and nothing alerts on large offset.
 
 ## In the factory
-- `/trigger` signatures must fall within `REPLAY_WINDOW = 300` s of the adapter's clock (`factory/intake/webhook_adapter.py:74,241`). That is right. A ±300 s allowance is generous against this host's measured offset of +8.8 ms (±19 ms, `sntp time.apple.com`). A sender more than 5 minutes off is locked out entirely, which is what a replay window must do (proof A).
+- `/trigger` signatures must fall within `REPLAY_WINDOW = 300` s of the adapter's clock (`factory/intake/auth.py:12,44`). That is right. A ±300 s allowance is generous against this host's measured offset of +8.8 ms (±19 ms, `sntp time.apple.com`). A sender more than 5 minutes off is locked out entirely, which is what a replay window must do (proof A).
 - Timestamps are UTC epoch seconds, or `gmtime` for `alive_at` (`:139`, `:159`). Right.
 - Durations and deadlines use the wall clock:
   - the gate wait (`deadline = time.time() + CHECKS_TIMEOUT`, `:357-358`);
