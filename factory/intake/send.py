@@ -2,8 +2,6 @@
 it at a terminal first, so an edited issue cannot slip in another task and the autonomous loop cannot send one."""
 
 import argparse
-import hashlib
-import hmac
 import http.client
 import json
 import os
@@ -14,6 +12,8 @@ import time
 
 from dotenv import dotenv_values
 
+from factory.intake.auth import signature
+
 ADAPTER = ("127.0.0.1", 7654)
 TIMEOUT = 30  # seconds for the adapter, and for each gh call
 GH_BIN = os.environ.get("GH_BIN", "gh")
@@ -22,10 +22,8 @@ PROPOSED_TASK = re.compile(r"^#+ Proposed task[ \t]*\n(?:(?!#|```)[^\n]*\n)*(`{3
 
 
 def sign(body: bytes, secret: str) -> dict[str, str]:
-    """The headers webhook_adapter._authenticate checks: an HMAC over "<timestamp>.<body>"."""
     timestamp = str(int(time.time()))
-    digest = hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
-    return {"Content-Type": "application/json", "X-Factory-Timestamp": timestamp, "X-Hub-Signature-256": f"sha256={digest}"}
+    return {"Content-Type": "application/json", "X-Factory-Timestamp": timestamp, "X-Hub-Signature-256": signature(body, timestamp, secret)}
 
 
 def post(body: bytes, headers: dict[str, str]) -> tuple[int, str]:
@@ -85,8 +83,7 @@ def main() -> None:
     if input("Send it? [y/N] ").strip().lower() not in ("y", "yes"):
         sys.exit("send: not sent")
 
-    payload = {"task": task, **({"repo": args.repo} if args.repo else {}), **({"closes": args.issue} if args.issue else {})}
-    body = json.dumps(payload).encode()
+    body = json.dumps({"task": task, "repo": args.repo, "closes": args.issue}).encode()  # null means not given
     try:
         status, answer = post(body, sign(body, secret))
     except OSError as exc:
