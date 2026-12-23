@@ -5,11 +5,20 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Optional
+
+# Fails the gh call, with this reason, when the active account may only read the repo.
+PUSH_ACCESS = 'if .permissions.push then "ok" else error("the active account cannot push; try gh auth switch") end'
 
 
-def problems(docker_bin: str, gh_bin: str, disk_path: Path, min_free: int, timeout: int) -> list[str]:
+def problems(docker_bin: str, gh_bin: str, disk_path: Path, min_free: int, timeout: int, repo: Optional[str] = None) -> list[str]:
+    """`repo` ("owner/name") is one the active gh account must be able to push to: with two accounts on the machine,
+    `gh auth switch` to the wrong one still passes `gh auth status`."""
     found = []
-    for name, cmd in (("docker", [docker_bin, "info"]), ("gh", [gh_bin, "auth", "status"])):
+    checks = [("docker", [docker_bin, "info"]), ("gh", [gh_bin, "auth", "status"])]
+    if repo:
+        checks.append((f"gh push access to {repo}", [gh_bin, "api", f"repos/{repo}", "--jq", PUSH_ACCESS]))
+    for name, cmd in checks:
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:

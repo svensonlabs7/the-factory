@@ -159,6 +159,9 @@ elif args[:2] == ["pr", "checks"]:
     rounds = os.environ.get("FAKE_CHECKS", "pass").split(",")
     failing = rounds[min(int(git("rev-list", "--count", os.environ.get("FAKE_BASE", "main") + ".." + branch())) - 1, len(rounds) - 1)]
     print(json.dumps([{"name": n, "bucket": "fail" if n == failing else "pass"} for n in ("thermo-nuclear", "tests", "ponytail-review")]))
+elif args[0] == "api" and args[1] == os.environ.get("FAKE_READ_ONLY"):
+    print("the active account cannot push", file=sys.stderr)
+    sys.exit(1)
 elif args[:2] == ["run", "list"]:
     print(json.dumps([{"databaseId": 7, "name": "qa-gate", "conclusion": "failure"}]))
 elif args[:2] == ["run", "download"]:
@@ -361,7 +364,23 @@ def test_a_run_that_could_not_ship_ends_before_it_builds(adapter, monkeypatch, t
     assert not (tmp_path / "agent-state" / "last-pid").exists()
 
 
-@pytest.mark.parametrize("headers", [{}, {"X-Hub-Signature-256": "sha256=bad"}])
+def test_ready_needs_an_account_that_can_push_to_this_repo(adapter, monkeypatch):
+    module, _, client = adapter
+    monkeypatch.setattr(module, "_home_repo", lambda: "acme/factory")
+    assert client.get("/ready").json() == {"ready": True}
+    monkeypatch.setenv("FAKE_READ_ONLY", "repos/acme/factory")
+    assert client.get("/ready").json()["problems"] == ["gh push access to acme/factory: the active account cannot push"]
+
+
+def test_a_run_for_another_repo_the_account_cannot_push_to_ends_before_it_builds(foreign_app, monkeypatch, tmp_path):
+    _, _, client = foreign_app
+    monkeypatch.setenv("FAKE_READ_ONLY", "repos/acme/app")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "error" and run["error"] == "not ready to build: gh push access to acme/app: the active account cannot push"
+    assert not (tmp_path / "agent-state" / "last-pid").exists()
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Hub-Signature-256": "sha256=bad"}, {"X-Hub-Signature-256": b"sha256=\xe9"}])
 def test_rejects_unsigned_and_badly_signed_triggers(adapter, headers):
     _, _, client = adapter
     assert client.post("/trigger", content=b'{"task": "t"}', headers=headers).status_code == 401
@@ -440,6 +459,7 @@ def test_a_run_for_a_board_issue_reports_each_step_on_it(adapter, monkeypatch):
     assert wait_done(client, run_id)["status"] == "completed"
     assert board_calls(root) == [
         f"issue comment 12 -R o/board --body Picking up. Factory run {run_id} is building this on factory/{run_id}.",
+        "issue edit 12 -R o/board --remove-label blocked",
         "issue comment 12 -R o/board --body PR open: https://example.invalid/pull/1",
         "issue comment 12 -R o/board --body The gate passed: https://example.invalid/pull/1 is ready to merge.",
     ]
@@ -452,7 +472,7 @@ def test_a_board_issue_whose_run_stops_is_labelled_blocked(adapter, monkeypatch)
     monkeypatch.setenv("FAKE_EXIT", "3")
     run_id = trigger(client, issue=12).json()["run_id"]
     assert wait_done(client, run_id)["status"] == "failed"
-    assert board_calls(root)[1:] == [
+    assert board_calls(root)[2:] == [
         f"issue comment 12 -R o/board --body Factory run {run_id} stopped (failed): exit code 3",
         "issue edit 12 -R o/board --add-label blocked",
     ]
@@ -469,8 +489,19 @@ def test_a_run_without_an_issue_leaves_the_board_alone(adapter, monkeypatch):
 def test_a_failed_board_update_is_logged_not_raised(adapter, monkeypatch, caplog):
     module, _, _ = adapter
     monkeypatch.setattr(module.board, "REPO", "o/board")
-    module.board.tell("false", {"issue": 12}, "PR open: x", blocked=True)
+    module.board.tell("/nonexistent/gh", {"issue": 12}, "PR open: x", blocked=True)
     assert "Could not update board issue o/board#12" in caplog.text
+
+
+def test_a_stopped_run_is_labelled_blocked_even_if_its_comment_fails_and_ghs_reason_is_logged(adapter, monkeypatch, tmp_path, caplog):
+    module, _, _ = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    gh = tmp_path / "half-gh.sh"
+    gh.write_text(f'#!/bin/sh\necho "$2 $6" >> "{tmp_path}/half-calls"\n[ "$2" = comment ] && {{ echo "HTTP 403: no access" >&2; exit 1; }}\nexit 0\n')
+    gh.chmod(0o755)
+    module.board.finish(str(gh), {"issue": 12, "run_id": "r"}, "failed", "exit code 3")
+    assert (tmp_path / "half-calls").read_text().splitlines()[-1] == "edit --add-label"
+    assert "HTTP 403: no access" in caplog.text
 
 
 def test_an_issue_is_refused_when_no_board_is_configured(adapter):
