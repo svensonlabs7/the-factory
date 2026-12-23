@@ -231,6 +231,8 @@ class TriggerPayload(BaseModel):
     new: bool = False
     # The sprint board issue this build is for, in FACTORY_BOARD_REPO (factory/intake/board.py).
     issue: Optional[int] = Field(default=None, ge=1)
+    # An issue in this repo that the run's PR closes when it merges (send.sh --issue), so only for a run on this repo.
+    closes: Optional[int] = Field(default=None, ge=1)
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +351,8 @@ def _pr_body(run: dict) -> str:
     """The PR description: the task, what the scans said, then each note under its heading, in NOTES order."""
     body = f"Factory build {run['run_id']}\n\nTask: {run['task'][:200]}"
     body += board.pr_line(run)
+    if run.get("closes"):
+        body += f"\n\nCloses #{run['closes']}"
     if run.get("scans"):
         body += "\n\nRead before the sandbox started: " + ", ".join(f"{name.replace('_', ' ')} {verdict}" for name, verdict in run["scans"].items())
     for name in NOTES:
@@ -894,6 +898,8 @@ async def trigger(request: Request):
             raise HTTPException(status_code=403, detail="repo not allowed")
         if payload.issue and not board.REPO:  # 403 like an unlisted repo: the operator has not allowed this target
             raise HTTPException(status_code=403, detail="no board configured")
+        if payload.closes and repo:
+            raise HTTPException(status_code=422, detail="closes names an issue in this repo, so it cannot go with another repo")
     except HTTPException as exc:
         # A 422's detail echoes the rejected input, so it is logged as a fixed string.
         _log_rejection(request, "Invalid payload" if exc.status_code == 422 else exc.detail, exc.status_code != 429)
@@ -901,7 +907,7 @@ async def trigger(request: Request):
 
     run_id = str(uuid.uuid4())[:8]
     branch = payload.branch or f"factory/{run_id}"
-    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new, issue=payload.issue)
+    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new, issue=payload.issue, closes=payload.closes)
     _log_action(run_id, "queued")
 
     log.info("Queued run %s: branch=%s", run_id, branch)
