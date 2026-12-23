@@ -238,10 +238,9 @@ class TriggerPayload(BaseModel):
 # ---------------------------------------------------------------------------
 
 def _verify_signature(body: bytes, timestamp: str, sig_header: str) -> bool:
-    """Return True if X-Hub-Signature-256 is the HMAC of "<timestamp>.<body>" under any configured secret."""
+    """Return True if X-Hub-Signature-256 is the HMAC of "<timestamp>.<body>" under any configured secret. As bytes, since a str that is not ASCII raises."""
     message = f"{timestamp}.".encode() + body
     return any(
-        # As bytes: compare_digest raises on a str that is not ASCII, and the header is whatever a stranger sent.
         hmac.compare_digest(b"sha256=" + hmac.new(secret.encode(), message, hashlib.sha256).hexdigest().encode(), (sig_header or "").encode())
         for secret in WEBHOOK_SECRETS
     )
@@ -423,9 +422,8 @@ def _run(*cmd: str, cwd: Path = FACTORY_ROOT, retry: bool = False) -> str:
 LOADED_COMMIT = _run("git", "rev-parse", "--short", "HEAD")
 
 
-def _problems(repo: Optional[str] = None, new: bool = False) -> list[str]:
-    """What would stop a run for `repo` (None for this one). A new app's repo may not exist yet, so it is not checked."""
-    return readiness.problems(DOCKER_BIN, GH_BIN, FACTORY_ROOT.parent, MIN_FREE_DISK, READY_TIMEOUT, None if new else repo or _home_repo())
+def _problems(repo: Optional[str]) -> list[str]:
+    return readiness.problems(DOCKER_BIN, GH_BIN, FACTORY_ROOT.parent, MIN_FREE_DISK, READY_TIMEOUT, repo)
 
 
 @functools.cache
@@ -773,7 +771,7 @@ def _run_agent(run_id: str, branch: str) -> None:
 
     try:
         # Fail before the build spends plan usage on work that could not be pushed or turned into a PR.
-        if problems := _problems(repo, bool(run.get("new"))):
+        if problems := _problems(None if run.get("new") else repo or _home_repo()):  # a new app's repo may not exist yet
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
         if run.get("new"):
             _run(*CREATE_CMD, run["repo"], NEW_REPO_VISIBILITY)  # create, or finish a creation that stopped part-way
@@ -937,7 +935,7 @@ def health():
 def ready():
     """Readiness, as opposed to /health's liveness: the beacon stamps only while this is 200, so the watchdog alerts
     when the factory is up but cannot deliver."""
-    if problems := _problems():
+    if problems := _problems(_home_repo()):
         return JSONResponse(status_code=503, content={"ready": False, "problems": problems})
     return {"ready": True}
 
