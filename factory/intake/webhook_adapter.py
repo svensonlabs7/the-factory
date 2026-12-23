@@ -308,7 +308,9 @@ def _restore_notes(workdir: Path, run: dict) -> None:
 def _pr_body(run: dict) -> str:
     """The PR description: the task, what the scans said, then each note under its heading, in NOTES order."""
     body = f"Factory build {run['run_id']}\n\nTask: {run['task'][:200]}"
-    body += board.pr_lines(run)
+    if run.get("closes"):
+        body += f"\n\nCloses #{run['closes']}"
+    body += board.pr_line(run)
     if run.get("scans"):
         body += "\n\nRead before the sandbox started: " + ", ".join(f"{name.replace('_', ' ')} {verdict}" for name, verdict in run["scans"].items())
     for name in NOTES:

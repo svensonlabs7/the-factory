@@ -12,13 +12,11 @@ REPO = os.environ.get("FACTORY_BOARD_REPO", "")  # "owner/name"; empty turns the
 TIMEOUT = 20  # seconds per gh call; recovery at startup reports through here, so it must stay cheap
 
 
-def pr_lines(run: dict) -> str:
-    """The PR description's links to the issues it is for: the board's (an onboarding PR is only that issue's first step,
-    so it must not close it), and the one in this repo that send.sh --issue sent."""
-    lines = f"\n\nCloses #{run['closes']}" if run.get("closes") else ""
-    if REPO and run.get("issue"):
-        lines += f"\n\n{'Part of' if run.get('onboarding') else 'Closes'} {REPO}#{run['issue']}"
-    return lines
+def pr_line(run: dict) -> str:
+    """The PR description's link to the issue. An onboarding PR is only the issue's first step, so it must not close it."""
+    if not (REPO and run.get("issue")):
+        return ""
+    return f"\n\n{'Part of' if run.get('onboarding') else 'Closes'} {REPO}#{run['issue']}"
 
 
 def tell(gh: str, run: dict, text: str, blocked: bool = False) -> None:
