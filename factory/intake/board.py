@@ -5,6 +5,7 @@ board and never reads it, so issue text never reaches a build."""
 import logging
 import os
 import subprocess
+from typing import Optional
 
 log = logging.getLogger(__name__)
 
@@ -19,21 +20,24 @@ def pr_line(run: dict) -> str:
     return f"\n\n{'Part of' if run.get('onboarding') else 'Closes'} {REPO}#{run['issue']}"
 
 
-def tell(gh: str, run: dict, text: str, blocked: bool = False) -> None:
-    """Comment `text` on the run's issue, and add the `blocked` label if asked. Does nothing for a run without one.
-    Best effort and never retried: the board is a view of the work, a repeated comment would move Status twice, and a
-    failure is logged and never stops the run."""
+def tell(gh: str, run: dict, text: str, blocked: Optional[bool] = None) -> None:
+    """Comment `text` on the run's issue, and add (True) or remove (False) the `blocked` label if asked. Does nothing for
+    a run without one. Best effort and never retried: the board is a view of the work, a repeated comment would move
+    Status twice, and a failure is logged and never stops the run. Each call is on its own, so a comment that fails does
+    not cost a stopped run its label, which is what moves Status to Blocked."""
     issue = run.get("issue")
     if not (REPO and issue):
         return
     calls = [["issue", "comment", str(issue), "-R", REPO, "--body", text]]
-    if blocked:
-        calls.append(["issue", "edit", str(issue), "-R", REPO, "--add-label", "blocked"])
-    try:
-        for args in calls:
-            subprocess.run([gh, *args], check=True, capture_output=True, timeout=TIMEOUT)
-    except Exception:
-        log.exception("Could not update board issue %s#%s", REPO, issue)
+    if blocked is not None:
+        calls.append(["issue", "edit", str(issue), "-R", REPO, "--add-label" if blocked else "--remove-label", "blocked"])
+    for args in calls:
+        try:
+            result = subprocess.run([gh, *args], capture_output=True, text=True, timeout=TIMEOUT)
+            if result.returncode:
+                log.error("Could not update board issue %s#%s (gh issue %s): %s", REPO, issue, args[1], result.stderr.strip()[-300:])
+        except Exception:
+            log.exception("Could not update board issue %s#%s (gh issue %s)", REPO, issue, args[1])
 
 
 def finish(gh: str, run: dict, status: str, reason: str) -> None:

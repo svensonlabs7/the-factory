@@ -241,7 +241,8 @@ def _verify_signature(body: bytes, timestamp: str, sig_header: str) -> bool:
     """Return True if X-Hub-Signature-256 is the HMAC of "<timestamp>.<body>" under any configured secret."""
     message = f"{timestamp}.".encode() + body
     return any(
-        hmac.compare_digest("sha256=" + hmac.new(secret.encode(), message, hashlib.sha256).hexdigest(), sig_header or "")
+        # As bytes: compare_digest raises on a str that is not ASCII, and the header is whatever a stranger sent.
+        hmac.compare_digest(b"sha256=" + hmac.new(secret.encode(), message, hashlib.sha256).hexdigest().encode(), (sig_header or "").encode())
         for secret in WEBHOOK_SECRETS
     )
 
@@ -422,8 +423,9 @@ def _run(*cmd: str, cwd: Path = FACTORY_ROOT, retry: bool = False) -> str:
 LOADED_COMMIT = _run("git", "rev-parse", "--short", "HEAD")
 
 
-def _problems() -> list[str]:
-    return readiness.problems(DOCKER_BIN, GH_BIN, FACTORY_ROOT.parent, MIN_FREE_DISK, READY_TIMEOUT)
+def _problems(repo: Optional[str] = None, new: bool = False) -> list[str]:
+    """What would stop a run for `repo` (None for this one). A new app's repo may not exist yet, so it is not checked."""
+    return readiness.problems(DOCKER_BIN, GH_BIN, FACTORY_ROOT.parent, MIN_FREE_DISK, READY_TIMEOUT, None if new else repo or _home_repo())
 
 
 @functools.cache
@@ -767,11 +769,11 @@ def _run_agent(run_id: str, branch: str) -> None:
     _set_heartbeat(last_run=f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} ({', '.join(filter(None, (run_id, repo)))})", blocking_reason="—")
 
     log.info("Starting the sandboxed agent for run %s", run_id)
-    board.tell(GH_BIN, run, f"Picking up. Factory run {run_id} is building this on {branch}.")
+    board.tell(GH_BIN, run, f"Picking up. Factory run {run_id} is building this on {branch}.", blocked=False)
 
     try:
         # Fail before the build spends plan usage on work that could not be pushed or turned into a PR.
-        if problems := _problems():
+        if problems := _problems(repo, bool(run.get("new"))):
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
         if run.get("new"):
             _run(*CREATE_CMD, run["repo"], NEW_REPO_VISIBILITY)  # create, or finish a creation that stopped part-way
