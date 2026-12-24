@@ -55,6 +55,14 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: printf '%s\n' "$PR_BODY" | tr -d '\r' | sed -n '/^## Plan$/,$p' > "$RUNNER_TEMP/plan.md"
+      # The factory also writes the original, untruncated request as a "## Task" section near the top of the PR
+      # description. A PR without one (a person's, say) has nothing to check against, so the reviewer is told
+      # nothing. Bounded at the next "## " heading, same as "## Plan", so it can't run on into Guide or Plan.
+      - name: Read the task
+        if: steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s\n' "$PR_BODY" | tr -d '\r' | awk '/^## Task$/{f=1} f&&/^## /&&!/^## Task$/{exit} f' > "$RUNNER_TEMP/task.md"
       - name: Skip the review
         if: steps.scope.outputs.run == 'false'
         run: printf 'No changed file matches this lane, so the review was skipped.\n\n**PASS**\n' > "$RUNNER_TEMP/review.md"
@@ -65,7 +73,7 @@ jobs:
         shell: bash
         run: |
           echo "reviewing with the skill from base $(git rev-parse --short HEAD)"
-          prompt=$(python3 -m factory.intake.reviews prompt "${{ matrix.check }}" "origin/${{ github.base_ref }}" "$RUNNER_TEMP/plan.md" "$RUNNER_TEMP/systems.md")
+          prompt=$(python3 -m factory.intake.reviews prompt "${{ matrix.check }}" "origin/${{ github.base_ref }}" "$RUNNER_TEMP/plan.md" "$RUNNER_TEMP/systems.md" "$RUNNER_TEMP/task.md")
           # A reviewer that crashes (an error exit, such as the plan's session limit) gets one more try after a pause.
           # If it crashes again the review says REVIEW-NOT-RUN, and the factory ends the run asking for the check to be
           # rerun instead of spending a fix round on the error text.
@@ -93,6 +101,7 @@ jobs:
             ${{ runner.temp }}/review.md
             ${{ runner.temp }}/systems.md
             ${{ runner.temp }}/plan.md
+            ${{ runner.temp }}/task.md
           if-no-files-found: ignore
       - name: Review summary
         if: always()
