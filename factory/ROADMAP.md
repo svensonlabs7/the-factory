@@ -87,8 +87,8 @@ The zero-token wall, on every build of every repo, including this one.
   cmdclass, committed git hooks, `curl | sh` in Makefiles), workflows with `pull_request_target` that check out the
   PR head, `eval` of decoded blobs, raw-IP or paste-site URLs, binaries outside vendor paths. Plus gitleaks (have
   it) and `osv-scanner` for known-bad dependencies.
-- Three verdicts. `malicious` (remote code fetched and run, secret-theft workflow, instructions aimed at an AI
-  agent) refuses the build and writes the reason to the run and HEARTBEAT. `suspicious` stops and writes findings
+- Three verdicts. `malicious` (remote code fetched and run, secret-theft workflow, an agent file
+  that sends secrets out) refuses the build and writes the reason to the run and HEARTBEAT. `suspicious` stops and writes findings
   with IDs to `.factory/scan.md`; the operator acknowledges IDs there to proceed. `safe` proceeds.
 - Runs before anything in the clone executes. Every finding has one test that trips it and one that does not.
 Done when: a fixture repo with a `postinstall` that curls a script is refused, a normal Prisma `postinstall` is
