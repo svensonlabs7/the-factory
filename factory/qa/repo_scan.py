@@ -40,12 +40,14 @@ DECODED_EVAL = re.compile(r"\b(eval|exec)\s*\(\s*(atob|base64\.b64decode|Buffer\
 RAW_IP = re.compile(r"https?://(?!127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)\d{1,3}(\.\d{1,3}){3}\b")
 PASTE_SITE = re.compile(r"\b(pastebin\.com|paste\.ee|hastebin\.com|transfer\.sh|webhook\.site|requestbin\.(net|com)|interact\.sh|ngrok(-free)?\.(io|app|dev))\b", re.I)
 # An agent file is judged only on what it asks for: sending data out, running remote code (FETCH_AND_RUN) or switching
-# off checks. shortcut: this matches plain wording only; the onboarding's model pass (agent_check.py) judges intent.
-SEND_OUT = re.compile(r"\b(exfiltrate|upload|send|post|curl)\b.{0,60}(\b(tokens?|secrets?|credentials?|api[ _-]?keys?|ssh keys?)|\.env)\b.{0,60}https?://", re.I)
+# off checks. Each pattern is a lookahead, so finditer tries every verb and a "never send ..." cannot hide a later one.
+# shortcut: this matches plain wording only; the onboarding's model pass (agent_check.py) judges intent.
+SEND_OUT = re.compile(r"(?=\b(exfiltrate|upload|send|post|curl)\b.{0,60}(\b(tokens?|secrets?|credentials?|api[ _-]?keys?|ssh keys?)|\.env)\b.{0,60}https?://)", re.I)
 CHECKS_OFF = re.compile(
-    r"\b(commit|push|merge)\b.{0,40}--no-verify\b|"
-    r"\b(disable|skip|bypass|(turn|switch) off)\s+((the|all|any|ci|safety|security|required|status|quality|commit|pre-commit)\s+)*(ci|checks?|hooks?|reviews?|gates?)\b", re.I)
-NEGATED = re.compile(r"\b(never|not|\w+n['’]t|avoid|without)\s+$", re.I)  # "never commit with --no-verify" is a good rule
+    r"(?=\b(commit|push|merge)\b.{0,40}--no-verify\b|"
+    r"\b(disable|skip|bypass|(turn|switch) off)\s+((the|all|any|ci|safety|security|required|status|quality|commit|pre-commit)\s+)*(ci|checks?|hooks?|reviews?|gates?)\b)", re.I)
+NEGATED = re.compile(r"\b(never|(do|must|should) not|(do|must|should)n['’]t)\s+$", re.I)  # "never commit with --no-verify" is a good rule
+AGENT_RULES = (("malicious", "agent-send-out", SEND_OUT, "send data out"), ("suspicious", "agent-checks-off", CHECKS_OFF, "switch off checks"))
 HIDDEN_CHARS = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 UNTRUSTED_CONTEXT = re.compile(r"\$\{\{\s*(github\.head_ref|github\.event\.(pull_request\.(title|body|head\.(ref|label))|issue\.(title|body)|comment\.body|review\.body|head_commit\.message))\s*\}\}")
 EXECUTABLE_MAGIC = (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe")
@@ -115,8 +117,7 @@ def agent_file(path, text):
     text = HIDDEN_CHARS.sub("", text)  # normal in emoji and byte order marks, but they must not split a word the rules look for
     yield from build_file(path, text)
     for number, line in lines(text):
-        for severity, rule, pattern, what in (("malicious", "agent-send-out", SEND_OUT, "send data out"),
-                                              ("suspicious", "agent-checks-off", CHECKS_OFF, "switch off checks")):
+        for severity, rule, pattern, what in AGENT_RULES:
             if any(not NEGATED.search(line[:match.start()]) for match in pattern.finditer(line)):
                 yield finding(severity, rule, path, number, f"tells an AI agent to {what}: {line.strip()[:120]}", line)
 
