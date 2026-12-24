@@ -323,7 +323,7 @@ def trigger(client, **payload):
 
 
 def wait_done(client, run_id):
-    for _ in range(100):
+    for _ in range(300):  # 30 s: an onboarding with four fix rounds takes about 10 s
         run = client.get(f"/status/{run_id}").json()
         if run["status"] not in ("queued", "running", "qa"):
             return run
