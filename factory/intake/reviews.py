@@ -3,7 +3,7 @@
 factory runs the lanes itself so that repo holds no Claude token. Stdlib only, so the gate's runner can run it as is:
 
   python3 -m factory.intake.reviews lane CHECK                  key=value lines for $GITHUB_OUTPUT
-  python3 -m factory.intake.reviews prompt CHECK BASE PLAN SYSTEMS [TASK]  the reviewer's prompt (PLAN, SYSTEMS, TASK: files, may be absent)
+  python3 -m factory.intake.reviews prompt CHECK BASE PLAN SYSTEMS TASK  the reviewer's prompt (PLAN, SYSTEMS, TASK: files, may be empty)
   python3 -m factory.intake.reviews verdict < review.md          exit 0 when the review passes
 """
 import re
@@ -108,8 +108,7 @@ def comment(reviews: dict[str, str]) -> str:
 
 def _read(path: str) -> str:
     text = Path(path).read_text() if Path(path).is_file() else ""
-    heading = next((h for h in ("## Plan\n", "## Task\n") if text.startswith(h)), None)  # the gate's files keep their heading
-    return text.split("\n", 1)[1] if heading else text
+    return text.split("\n", 1)[1] if text.startswith(("## Plan\n", "## Task\n")) else text  # the gate's files keep their heading
 
 
 if __name__ == "__main__":
@@ -118,6 +117,6 @@ if __name__ == "__main__":
         found = lane(args[0])
         print(f"skill={found.skill}\nmodel={found.model}\npaths={found.paths or ''}\nsystems={str(found.systems).lower()}")
     elif command == "prompt":
-        print(prompt(lane(args[0]), args[1], _read(args[2]), _read(args[3]), _read(args[4]) if len(args) > 4 else ""))
+        print(prompt(lane(args[0]), args[1], _read(args[2]), _read(args[3]), _read(args[4])))
     elif command == "verdict":
         sys.exit(0 if verdict(sys.stdin.read()) == "pass" else 1)

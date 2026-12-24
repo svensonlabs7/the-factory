@@ -305,19 +305,28 @@ def _restore_notes(workdir: Path, run: dict) -> None:
             (workdir / NOTES_DIR / f"{name}.md").write_text(run[name])
 
 
+def _demote_headings(text: str) -> str:
+    """A line inside the task that starts with "#" would otherwise read as one of the PR description's own section
+    headings to the gate's extraction (an `awk`/`sed` anchored on "^## Task"/"^## Plan"). GitHub still renders it as
+    a heading (CommonMark tolerates up to 3 leading spaces), so this is invisible to a human reading the PR."""
+    return re.sub(r"(?m)^#", r" #", text)
+
+
 def _pr_body(run: dict) -> str:
-    """The PR description: the task under its own heading (untruncated, so the gate can judge scope against the
-    whole request, not a 200-character fragment), what the scans said, then each note under its heading, in NOTES
-    order."""
-    body = f"Factory build {run['run_id']}\n\n## Task\n\n{run['task']}"
+    """The PR description: metadata first, then the task (untruncated, so the gate can judge scope against the
+    whole request, not a 200-character fragment) and each note, each under its own heading, task first. Metadata
+    ahead of every heading keeps it out of whichever section the gate extracts; nothing follows the last section, so
+    GitHub's 65,536-character PR body limit is the only remaining cap on how much a task plus its notes can hold."""
+    body = f"Factory build {run['run_id']}"
     if run.get("closes"):
         body += f"\n\nCloses #{run['closes']}"
     body += board.pr_line(run)
     if run.get("scans"):
         body += "\n\nRead before the sandbox started: " + ", ".join(f"{name.replace('_', ' ')} {verdict}" for name, verdict in run["scans"].items())
-    for name in NOTES:
-        if run.get(name):
-            body += f"\n\n## {name.title()}\n\n{run[name]}"
+    for name in ("task", *NOTES):
+        text = _demote_headings(run["task"]) if name == "task" else run.get(name)
+        if text:
+            body += f"\n\n## {name.title()}\n\n{text}"
     return body
 
 
@@ -619,8 +628,9 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
     protect.sh requires, and every review into one PR comment once gitleaks has passed it. Returns what _gate does."""
     changed = _run("git", "diff", "--name-only", f"origin/{target.base}...{head}", cwd=target.hub).splitlines()
     systems = _run("python3", str(Path(__file__).resolve().parents[2] / "factory/qa/route.py"), f"origin/{target.base}...{head}", cwd=target.hub)
-    plan = _load(run_id).get("plan") or ""
-    task = _load(run_id).get("task") or ""
+    run = _load(run_id)
+    plan = run.get("plan") or ""
+    task = run.get("task") or ""
 
     def run_lane(lane: reviews.Lane) -> Optional[str]:
         with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target) as workdir, \

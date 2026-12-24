@@ -15,6 +15,7 @@ import threading
 import time
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from factory.intake.usage_limit import USAGE_LIMIT_DEFAULT_WAIT, USAGE_LIMIT_MAX_WAIT, usage_limit_wait
@@ -664,7 +665,43 @@ def test_a_run_without_notes_keeps_the_short_pr_description(adapter):
     run_id = trigger(client).json()["run_id"]
     assert wait_done(client, run_id)["status"] == "completed"
     body = (root.parent / "gh-state" / "body").read_text()
-    assert "##" not in body and "Read before the sandbox started: repo scan safe" in body
+    assert "## Guide" not in body and "## Plan" not in body  # no notes, so only the task section is there
+    assert "## Task" in body and "Read before the sandbox started: repo scan safe" in body
+
+
+def _gate_step(name):
+    job = yaml.safe_load((pathlib.Path(__file__).resolve().parents[1] / ".github/workflows/qa-gate.yml").read_text())["jobs"]["review"]
+    return next(step for step in job["steps"] if step.get("name") == name)["run"]
+
+
+def test_pr_body_keeps_metadata_out_of_the_task_the_gate_extracts(adapter, tmp_path):
+    module, _, _ = adapter
+    run = {"run_id": "abc12345", "task": "Add retry.", "closes": 9, "scans": {"repo_scan": "safe"}}
+    body = module._pr_body(run)
+    assert "Closes #9" in body and "repo scan safe" in body  # still in the description, just not inside ## Task
+    env = {"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}
+    subprocess.run(["bash", "-c", _gate_step("Read the task")], env=env, check=True)
+    task = (tmp_path / "task.md").read_text()
+    assert "Closes #9" not in task and "repo scan safe" not in task
+    assert task == "## Task\n\nAdd retry.\n"
+
+
+def test_pr_body_demotes_headings_inside_the_task_so_the_gate_keeps_it_whole(adapter, tmp_path):
+    module, _, _ = adapter
+    run = {
+        "run_id": "abc12345",
+        "task": "Add retry.\n\n## Requirements\n\n- must log\n\n## Plan\n\nnot the real plan",
+        "guide": "done",
+        "plan": "touch a.py only",
+    }
+    body = module._pr_body(run)
+    env = {"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}
+    subprocess.run(["bash", "-c", _gate_step("Read the task")], env=env, check=True)
+    task = (tmp_path / "task.md").read_text()
+    assert "must log" in task and "not the real plan" in task  # nothing after the task's own headings is dropped
+    subprocess.run(["bash", "-c", _gate_step("Read the plan")], env=env, check=True)
+    plan = (tmp_path / "plan.md").read_text()
+    assert plan == "## Plan\n\ntouch a.py only\n"  # the task's fake "## Plan" line does not start the plan early
 
 
 def test_a_fix_round_starts_from_the_last_notes_and_updates_the_pr_description_before_the_push(adapter, monkeypatch):
