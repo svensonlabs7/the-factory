@@ -119,6 +119,7 @@ def test_only_the_systems_lane_routes_and_its_review_receives_the_checks():
     assert 'factory/qa/route.py "origin/${{ github.base_ref }}...pr-head"' in route["run"]
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in str(route)
     assert '"$RUNNER_TEMP/systems.md"' in steps["Review"]["run"]  # handed to reviews.py's prompt
+    assert '"$RUNNER_TEMP/task.md"' in steps["Review"]["run"]  # handed to reviews.py's prompt
 
 
 _spec = importlib.util.spec_from_file_location("rules", ROOT / "factory/qa/rules.py")
@@ -247,4 +248,16 @@ def test_the_reviewer_is_handed_the_plan_section_of_the_pr_description(tmp_path)
     assert (tmp_path / "plan.md").read_text() == "## Plan\n\ntouch a.py only\n"  # a description edited in the web UI
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": "a person's PR", "PATH": "/usr/bin:/bin"}, check=True)
     assert (tmp_path / "plan.md").read_text() == ""
+    assert step["if"] == "steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'"
+
+
+def test_the_reviewer_is_handed_the_task_section_of_the_pr_description(tmp_path):
+    step = next(s for s in JOB["steps"] if s.get("name") == "Read the task")
+    body = "Factory build x\n\nTask: fix the thing\n\n## Guide\n\ndone\n\n## Plan\n\ntouch a.py only"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == "Task: fix the thing\n"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body.replace("\n", "\r\n"), "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == "Task: fix the thing\n"  # a description edited in the web UI
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": "a person's PR", "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == ""  # no Task: line, so nothing to check against
     assert step["if"] == "steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'"

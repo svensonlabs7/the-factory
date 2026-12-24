@@ -618,6 +618,7 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
     changed = _run("git", "diff", "--name-only", f"origin/{target.base}...{head}", cwd=target.hub).splitlines()
     systems = _run("python3", str(Path(__file__).resolve().parents[2] / "factory/qa/route.py"), f"origin/{target.base}...{head}", cwd=target.hub)
     plan = _load(run_id).get("plan") or ""
+    task = _load(run_id).get("task") or ""
 
     def run_lane(lane: reviews.Lane) -> Optional[str]:
         with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target) as workdir, \
@@ -626,7 +627,7 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
             _seed_skills(workdir, replace=reviews.SKILLS)
             lf.write(f"===== review {lane.check} =====\n")
             lf.flush()
-            prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}")
+            prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, task=task, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}")
             log_path = LOG_DIR / f"{run_id}.log"
             start = _log_size(log_path)
             code = _sandbox(workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)
