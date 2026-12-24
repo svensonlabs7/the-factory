@@ -55,13 +55,14 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: printf '%s\n' "$PR_BODY" | tr -d '\r' | sed -n '/^## Plan$/,$p' > "$RUNNER_TEMP/plan.md"
-      # The factory also writes the original request as a "Task: ..." line near the top of the PR description. A PR
-      # without one (a person's, say) has nothing to check against, so the reviewer is told nothing.
+      # The factory also writes the original, untruncated request as a "## Task" section near the top of the PR
+      # description. A PR without one (a person's, say) has nothing to check against, so the reviewer is told
+      # nothing. Bounded at the next "## " heading, same as "## Plan", so it can't run on into Guide or Plan.
       - name: Read the task
         if: steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s\n' "$PR_BODY" | tr -d '\r' | sed -n '/^Task:/,/^$/{/^$/d;p}' > "$RUNNER_TEMP/task.md"
+        run: printf '%s\n' "$PR_BODY" | tr -d '\r' | awk '/^## Task$/{f=1} f&&/^## /&&!/^## Task$/{exit} f' > "$RUNNER_TEMP/task.md"
       - name: Skip the review
         if: steps.scope.outputs.run == 'false'
         run: printf 'No changed file matches this lane, so the review was skipped.\n\n**PASS**\n' > "$RUNNER_TEMP/review.md"

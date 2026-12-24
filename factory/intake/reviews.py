@@ -108,7 +108,8 @@ def comment(reviews: dict[str, str]) -> str:
 
 def _read(path: str) -> str:
     text = Path(path).read_text() if Path(path).is_file() else ""
-    return text.split("\n", 1)[1] if text.startswith("## Plan\n") else text  # the gate's plan file keeps its heading
+    heading = next((h for h in ("## Plan\n", "## Task\n") if text.startswith(h)), None)  # the gate's files keep their heading
+    return text.split("\n", 1)[1] if heading else text
 
 
 if __name__ == "__main__":

@@ -306,8 +306,10 @@ def _restore_notes(workdir: Path, run: dict) -> None:
 
 
 def _pr_body(run: dict) -> str:
-    """The PR description: the task, what the scans said, then each note under its heading, in NOTES order."""
-    body = f"Factory build {run['run_id']}\n\nTask: {run['task'][:200]}"
+    """The PR description: the task under its own heading (untruncated, so the gate can judge scope against the
+    whole request, not a 200-character fragment), what the scans said, then each note under its heading, in NOTES
+    order."""
+    body = f"Factory build {run['run_id']}\n\n## Task\n\n{run['task']}"
     if run.get("closes"):
         body += f"\n\nCloses #{run['closes']}"
     body += board.pr_line(run)
