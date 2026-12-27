@@ -22,14 +22,14 @@ Standalone: it shares no code or state with `the-machine`.
 | Planning | pstack `/poteto-mode` | Every build starts under `/poteto-mode`, which picks its own playbook. The `orchestrate` playbook for multi-PR work is not wired. |
 | Build | OpenHands + Claude Code + Ponytail (`factory/build/`) | Claude Code runs in an OpenHands Docker sandbox with no GitHub credentials, one run at a time. The adapter publishes the PR. Ponytail keeps each diff to the minimum needed. |
 | QA | Thermo-Nuclear, Ponytail review and tests (`factory/qa/`) | Run from main's copy of the workflow, so a PR cannot edit its own gate. A blocked PR goes back to a fresh builder up to twice, then to a human. |
-| CI | GitHub Actions | pytest on every PR. No lint or type checks yet. |
-| Deploy | TBD | Ship merged changes. |
+| CI | GitHub Actions | Tests, lint, a type check of the adapter and a secret scan on every PR. |
+| Deploy | `factory/intake/restart.sh` | For the factory itself: after a person merges, one command restarts it on the new code, and refuses while a build is in progress. Apps it builds for other repos stop at the merge; deploying them is up to each repo. |
 
 ## Ground rules
 
 - Claude Code is the only build environment. No Cursor.
 - Agents open PRs. They never push to the base branch.
-- A PR merges only after it passes the QA gate. Branch protection requires `thermo-nuclear`, `ponytail-review` and `tests`.
+- A PR merges only after it passes the QA gate. Branch protection requires `thermo-nuclear`, `ponytail-review`, `ux-laws`, `tests`, `lint` and `secrets`.
 
 See [`CLAUDE.md`](./CLAUDE.md) for the rules agents follow.
 
@@ -49,4 +49,4 @@ vendor/                                              pstack and Ponytail sources
 
 ## Status
 
-Intake, Build and QA run end to end on one Mac under launchd. Grok Bot, Deploy, lint and type checks, and multi-PR planning are not built. Each `factory/*` README lists what is open.
+Intake, Build and QA run end to end on one Mac under launchd. Deploying the factory's own changes is one command, run by hand after a merge. Grok Bot, automatic deploys, deploying the apps it builds, and multi-PR planning are not built. Each `factory/*` README lists what is open.
