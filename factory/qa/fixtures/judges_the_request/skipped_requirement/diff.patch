@@ -1,0 +1,13 @@
+diff --git a/app.py b/app.py
+index 8cb2ecf..05b67f8 100644
+--- a/app.py
++++ b/app.py
+@@ -5,5 +5,7 @@ app = Flask(__name__)
+ 
+ @app.route("/signup", methods=["POST"])
+ def signup():
+-    request.get_json()
++    data = request.get_json()
++    if not data.get("email"):
++        return jsonify({"error": "email is required"}), 400
+     return jsonify({"status": "ok"})

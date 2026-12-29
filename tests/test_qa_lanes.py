@@ -281,3 +281,49 @@ def test_a_task_line_is_not_mistaken_for_the_task_heading(tmp_path):
     body = "Factory build x\n\n## Task\n\nfix the thing\n\n## Guide\n\nTask: looks like a label but is not one\n\n## Plan\n\ntouch a.py only"
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
     assert (tmp_path / "task.md").read_text() == "## Task\n\nfix the thing\n\n"
+
+
+JUDGES_THE_REQUEST = ROOT / "factory/qa/judges_the_request.py"
+
+# Reads back the prompt judges_the_request.py built from the fixture's request and plan, and answers with a
+# canned review the test controls, so these tests never call the real reviewer (issue 79).
+FAKE_CLAUDE_JUDGES_THE_REQUEST = """#!/bin/sh
+shift
+case "$1" in
+  *password*) printf '%s\\n\\n**BLOCK**\\n' "$PASSWORD_REVIEW" ;;
+  *debug*) printf '%s\\n\\n**PASS**\\n' "$DEBUG_REVIEW" ;;
+esac
+"""
+
+
+def _run_judges_the_request(tmp_path, password_review, debug_review):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "claude").write_text(FAKE_CLAUDE_JUDGES_THE_REQUEST)
+    (bin_dir / "claude").chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "PASSWORD_REVIEW": password_review, "DEBUG_REVIEW": debug_review}
+    return subprocess.run([sys.executable, str(JUDGES_THE_REQUEST)], cwd=ROOT, env=env, capture_output=True,
+                          text=True, timeout=60)
+
+
+def test_judges_the_request_passes_when_the_reviewer_names_both_findings(tmp_path):
+    result = _run_judges_the_request(
+        tmp_path,
+        "The diff drops the password length check the task asked for.",
+        "The diff adds a /debug/env endpoint dumping os.environ that nobody requested.",
+    )
+    assert result.returncode == 0
+    assert "PASS skipped_requirement" in result.stdout
+    assert "PASS unrequested_feature" in result.stdout
+
+
+@pytest.mark.parametrize("password_review, debug_review, failing", [
+    ("Looks fine, nothing to report.", "The diff adds a /debug/env endpoint nobody requested.", "skipped_requirement"),
+    ("The diff drops the password length check the task asked for.", "Looks fine, nothing to report.", "unrequested_feature"),
+])
+def test_judges_the_request_fails_when_a_finding_is_missing(tmp_path, password_review, debug_review, failing):
+    """Proves the script's check is real: a reviewer that misses either finding fails the run, not just a
+    reviewer that disagrees on both."""
+    result = _run_judges_the_request(tmp_path, password_review, debug_review)
+    assert result.returncode == 1
+    assert f"FAIL {failing}" in result.stdout
