@@ -47,6 +47,15 @@ def test_only_the_lane_with_systems_gets_the_plan_and_the_routed_checks_and_ux_l
     assert reviews.in_scope(ux, ["src/app.tsx"]) and not reviews.in_scope(ux, ["src/app.py"]) and reviews.in_scope(thermo, [])
 
 
+def test_only_the_lane_with_systems_gets_the_original_task_and_it_comes_before_the_plan():
+    thermo, ponytail, _ = reviews.LANES
+    text = reviews.prompt(thermo, "origin/main", "touch a.py only", "", task="add a retry to the uploader")
+    assert "## Task\n\nadd a retry to the uploader" in text and text.index("## Task") < text.index("## Plan")
+    assert "nothing it did not" in text
+    assert "## Task" not in reviews.prompt(ponytail, "origin/main", "", "", task="add a retry to the uploader")
+    assert "## Task" not in reviews.prompt(thermo, "origin/main", "", "")  # no task: nothing to check against
+
+
 def test_protect_requires_the_lanes_on_the_default_branch_for_admins_too(tmp_path):
     env = fake_gh(tmp_path, '''case "$1" in
   repo) echo trunk ;;

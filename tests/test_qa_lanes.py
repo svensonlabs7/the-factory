@@ -119,6 +119,7 @@ def test_only_the_systems_lane_routes_and_its_review_receives_the_checks():
     assert 'factory/qa/route.py "origin/${{ github.base_ref }}...pr-head"' in route["run"]
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in str(route)
     assert '"$RUNNER_TEMP/systems.md"' in steps["Review"]["run"]  # handed to reviews.py's prompt
+    assert '"$RUNNER_TEMP/task.md"' in steps["Review"]["run"]  # handed to reviews.py's prompt
 
 
 _spec = importlib.util.spec_from_file_location("rules", ROOT / "factory/qa/rules.py")
@@ -240,7 +241,7 @@ def test_kaizen_report_summarizes_factory_runs():
 
 def test_the_reviewer_is_handed_the_plan_section_of_the_pr_description(tmp_path):
     step = next(s for s in JOB["steps"] if s.get("name") == "Read the plan")
-    body = "Factory build x\n\nTask: t\n\n## Guide\n\ndone\n\n## Plan\n\ntouch a.py only"
+    body = "Factory build x\n\n## Task\n\nt\n\n## Guide\n\ndone\n\n## Plan\n\ntouch a.py only"
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
     assert (tmp_path / "plan.md").read_text() == "## Plan\n\ntouch a.py only\n"
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body.replace("\n", "\r\n"), "PATH": "/usr/bin:/bin"}, check=True)
@@ -248,3 +249,35 @@ def test_the_reviewer_is_handed_the_plan_section_of_the_pr_description(tmp_path)
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": "a person's PR", "PATH": "/usr/bin:/bin"}, check=True)
     assert (tmp_path / "plan.md").read_text() == ""
     assert step["if"] == "steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'"
+
+
+def test_the_reviewer_is_handed_the_task_section_of_the_pr_description(tmp_path):
+    step = next(s for s in JOB["steps"] if s.get("name") == "Read the task")
+    body = "Factory build x\n\n## Task\n\nfix the thing\n\n## Guide\n\ndone\n\n## Plan\n\ntouch a.py only"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == "## Task\n\nfix the thing\n\n"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body.replace("\n", "\r\n"), "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == "## Task\n\nfix the thing\n\n"  # a description edited in the web UI
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": "a person's PR", "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == ""  # no ## Task heading, so nothing to check against
+    assert step["if"] == "steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'"
+
+
+def test_the_task_section_is_not_cut_at_200_characters_or_the_first_paragraph(tmp_path):
+    step = next(s for s in JOB["steps"] if s.get("name") == "Read the task")
+    long_task = "Paragraph one, well past two hundred characters so a truncated copy would lose everything after it. " * 3
+    multi_paragraph = f"{long_task}\n\nParagraph two names a second requirement the reviewer must still see."
+    body = f"Factory build x\n\n## Task\n\n{multi_paragraph}\n\n## Guide\n\ndone\n\n## Plan\n\ntouch a.py only"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
+    task = (tmp_path / "task.md").read_text()
+    assert multi_paragraph in task and "Paragraph two" in task
+    assert "## Guide" not in task and "## Plan" not in task
+
+
+def test_a_task_line_is_not_mistaken_for_the_task_heading(tmp_path):
+    """The old extraction keyed on any line starting with "Task:", so one sitting inside the Guide or Plan notes
+    (plausible prose, not an attack) leaked into the reviewer's task. The new one is anchored on the heading."""
+    step = next(s for s in JOB["steps"] if s.get("name") == "Read the task")
+    body = "Factory build x\n\n## Task\n\nfix the thing\n\n## Guide\n\nTask: looks like a label but is not one\n\n## Plan\n\ntouch a.py only"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == "## Task\n\nfix the thing\n\n"
