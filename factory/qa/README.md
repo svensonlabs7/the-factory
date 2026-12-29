@@ -20,11 +20,18 @@ Fork PRs fail the check.
 
 ## Gating another repo
 
-The factory builds for other repos (`"repo"` in a trigger), and their PRs get the same three lanes, run by the factory
-itself (`factory/intake/reviews.py`), so that repo holds no Claude token and no workflow. A token stored as a repo
+The factory builds for other repos (`"repo"` in a trigger), and their PRs get the same three lanes plus the repo's
+own tests, run by the factory itself (`factory/intake/reviews.py`), so that repo holds no Claude token and no workflow. A token stored as a repo
 secret can be read by anyone with write access to that repo, and every review there would bill the operator.
 
-After each push, the adapter runs each lane in scope in the sandbox (the builder's image, internal network and
+After each push, the adapter first runs the repo's own tests: `.factory/test.sh` from the PR's commit, on a fresh clone,
+in a fresh container with the builder's image, network and proxy but no agent and no token (`factory/build/run_tests.sh`).
+A non-zero exit, a missing script or passing 15 minutes is a BLOCK, and the end of the output goes to the fix round. A
+sandbox that could not start is `error`, never a finding. Onboarding and new apps write the script; a repo onboarded
+before it existed gets it in the first fix round of its next build. The PR's own copy runs, so a PR can fix it, and the
+review says so when a PR changes it: check then that it still runs every test.
+
+Then it runs each lane in scope in the sandbox (the builder's image, internal network and
 egress proxy) on a clone of the repo's default branch, with the PR as the ref `pr-head` and this repo's gate skills
 copied over any of the repo's own, as `qa-gate.yml` does here. Thermo-nuclear gets the routed systems checks and the
 builder's plan. Each lane writes its review to the notes, ending PASS or BLOCK, and the adapter posts the commit status
@@ -43,7 +50,8 @@ Lanes run one at a time, because the sandbox VM is sized for one agent. In the s
 sandbox contains it, and its clone is thrown away.
 
 Only the factory's own PRs are reviewed there: a person's PR in that repo gets no statuses, so protection blocks it
-until the factory is told about it. Its own tests are not part of this gate; the onboarding step records the commands.
+until the factory is told about it. Run `protect.sh` again on a repo
+protected before the `tests` lane existed, or its result is posted but not required.
 
 **A repo attached before item 2c** has `.github/workflows/qa-gate.yml`, a caller pinned to an old commit of this repo,
 and maybe a `CLAUDE_CODE_OAUTH_TOKEN` secret. Delete both: the caller's checks share the `gate / <lane>` names with
