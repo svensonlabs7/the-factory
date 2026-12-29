@@ -606,7 +606,8 @@ def _sandbox(workdir: Path, prompt: str, timeout: int, log, model: str = "") -> 
     """Run the agent on `workdir` in the sandbox, with `model` if given; its exit code, or None if it passed `timeout`.
     Its own session, so a timeout can SIGTERM/SIGKILL the whole process group, not just this one process."""
     process = subprocess.Popen([*AGENT_CMD, str(workdir), prompt, str(timeout - 300), *([model] if model else [])], stdout=log,
-                               stderr=subprocess.STDOUT, start_new_session=True)
+                               stderr=subprocess.STDOUT, start_new_session=True,
+                               env={**os.environ, "FACTORY_STEPS": str(Path(log.name).with_suffix(".steps.jsonl"))})
     try:
         return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -932,7 +933,7 @@ async def heartbeat():
 
 @app.get("/command")
 async def command():
-    return HTMLResponse(Path(__file__).with_name("command.html").read_text())
+    return HTMLResponse(dashboard.page())
 
 
 @app.get("/")
@@ -945,9 +946,11 @@ def command_data():
     """Everything the dashboard shows. A plain def, so FastAPI runs it in a worker thread and gh never blocks the loop."""
     runs = sorted(_runs(), key=lambda run: run.get("queued_at", 0), reverse=True)
     pending, today = _capacity(runs)
+    shown = next((run["run_id"] for run in runs if run.get("status") in ("running", "qa")), None)
     return {
         "now": time.time(),
         "runs": dashboard.run_rows(runs, functools.partial(_run, GH_BIN)),
+        "feed": dashboard.feed(_read_jsonl(LOG_DIR / f"{shown}.steps.jsonl")) if shown else None,
         "heartbeat": _heartbeat_fields(),
         "rejections": dashboard.rejection_counts(_read_jsonl(LOG_DIR / "rejected.jsonl")),
         "limits": {

@@ -1596,6 +1596,7 @@ def test_command_serves_the_dashboard_and_root_redirects_to_it(adapter):
     page = client.get("/command")
     assert (page.status_code, page.headers["content-type"].split(";")[0]) == (200, "text/html")
     assert "<title>Factory Command</title>" in page.text
+    assert "url(data:image/webp;base64,UklGR" in page.text and "sky/" not in page.text  # the tunnel serves no other path
     root = client.get("/", follow_redirects=False)
     assert (root.status_code, root.headers["location"]) == (307, "/command")
 
@@ -1676,6 +1677,32 @@ def test_command_data_carries_the_heartbeat_table(adapter):
     heartbeat = client.get("/command/data").json()["heartbeat"]
     assert heartbeat == dict(re.findall(r"\| \*\*(\w+)\*\* \| (.*?) \|", (root / "HEARTBEAT.md").read_text()))
     assert heartbeat["pipeline_status"] == "qa"
+
+
+def test_command_data_shows_the_live_runs_steps_and_what_it_changed(adapter):
+    module, _, client = adapter
+    assert client.get("/command/data").json()["feed"] is None
+    module._update("live0001", run_id="live0001", status="running", task="t", queued_at=2.0)
+    module._update("done0001", run_id="done0001", status="completed", task="t", queued_at=3.0)
+    edit = {"id": "b", "kind": "edit", "title": "Edit app.py", "path": "app.py", "added": 3, "removed": 1, "lines": ["+x"]}
+    entries = [{"time": 1.0, "id": "a", "kind": "read", "title": "Read app.py", "status": "completed"},
+               {**edit, "time": 2.0, "status": "pending"}, {**edit, "time": 5.0, "status": "completed"},
+               {**edit, "time": 6.0, "id": "c", "status": "completed", "added": 2, "removed": 0},
+               {**edit, "time": 7.0, "id": "d", "status": "failed"},
+               {**edit, "time": 8.0, "id": "e", "status": "completed", "path": ".git/factory/plan.md"}]
+    (module.LOG_DIR / "live0001.steps.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries) + '{"time": ')
+    feed = client.get("/command/data").json()["feed"]
+    assert feed["files"] == {"app.py": [5, 1]}
+    assert [(s["id"], s["status"], s["time"]) for s in feed["steps"]] == [
+        ("a", "completed", 1.0), ("b", "completed", 2.0), ("c", "completed", 6.0), ("d", "failed", 7.0), ("e", "completed", 8.0)]
+
+
+def test_the_agent_is_told_where_to_write_its_steps(adapter, monkeypatch):
+    module, _, _ = adapter
+    monkeypatch.setattr(module, "AGENT_CMD", ["sh", "-c", 'echo "$FACTORY_STEPS"'])
+    with open(module.LOG_DIR / "abc00001.log", "w") as log:
+        assert module._sandbox(module.LOG_DIR, "p", 600, log) == 0
+    assert (module.LOG_DIR / "abc00001.log").read_text().strip() == str(module.LOG_DIR / "abc00001.steps.jsonl")
 
 
 def test_command_data_counts_rejections_by_reason(adapter):
