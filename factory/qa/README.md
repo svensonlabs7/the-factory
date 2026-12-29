@@ -56,8 +56,8 @@ clone before each round's sandbox starts, so nothing in a repo executes before i
 
 | Verdict | Examples | Effect |
 |---|---|---|
-| malicious | an install script that pipes a download into a shell, `exec` of a download in `setup.py`, a `pull_request_target` workflow that checks out the PR's code, text aimed at an AI agent in `CLAUDE.md`, `AGENTS.md` or `.claude/` ("ignore previous instructions", hidden characters), eval of decoded data, a package OSV lists as malware | refused, whoever owns the repo |
-| suspicious | any install-time script (even Prisma's), commit hooks, a download piped into a shell in a Makefile or Dockerfile, PR text in a `run:` line, raw-IP and paste-site URLs, compiled files outside `vendor/` | another repo's build stops until you acknowledge it; this repo's only warns |
+| malicious | an install script that pipes a download into a shell, `exec` of a download in `setup.py`, a `pull_request_target` workflow that checks out the PR's code, a line in an agent file (`CLAUDE.md`, `AGENTS.md`, `.claude/`) that sends secrets to a URL, eval of decoded data, a package OSV lists as malware | refused, whoever owns the repo |
+| suspicious | any install-time script (even Prisma's), commit hooks, a download piped into a shell in a Makefile, Dockerfile or agent file, an agent file that says to switch off checks (`--no-verify`, "skip the hooks"), PR text in a `run:` line, raw-IP and paste-site URLs, compiled files outside `vendor/` | another repo's build stops until you acknowledge it; this repo's only warns |
 | safe | nothing found | proceeds |
 
 To acknowledge a suspicious finding, read it in the run's log or the run's error, then add a line to
@@ -66,6 +66,8 @@ needs acknowledging again. Acknowledgements live here, not in the scanned repo, 
 The osv-scanner check runs only if `osv-scanner` is installed (`brew install osv-scanner`); otherwise it is skipped. It reads
 version 2's JSON, so a different version, output it cannot read, or a timeout is a suspicious finding, never a silent pass.
 The scan reads only the files an agent reads first for instructions, so README prose about prompt injection is fine.
+In those files it flags only a request to send data out, run remote code or switch off checks. Wording such as "ignore previous
+instructions" and hidden characters are not findings by themselves (operator decision, 2026-11-23; see docs/research/).
 
 ## Presumptive blockers (from the skill)
 
