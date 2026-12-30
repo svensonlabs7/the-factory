@@ -18,6 +18,23 @@ Fork PRs fail the check.
    Bugs, security, load, missing tests and code to cut. A must-fix finding is a BLOCK.
 3. **UX laws review**: `.claude/skills/ux-laws/SKILL.md`. Runs only when the PR touches a file matching the lane's `paths` (otherwise it passes without calling Claude); like the others it ends with PASS or BLOCK. It is a required check.
 
+## Proving the thermo-nuclear lane judges the request
+
+`factory/qa/judges_the_request.py` proves the thermo-nuclear lane judges a diff against the request it was built
+from (the `## Task` section `reviews.prompt()` carries), not just the diff on its own. Run it by hand; each run
+bills the Claude plan for two opus thermo-nuclear reviews (one per fixture, the same cost as that lane running
+twice on a real PR), so it is not part of the test suite or any check:
+
+```bash
+python3 factory/qa/judges_the_request.py
+```
+
+It runs the real reviewer against two fixtures in `factory/qa/fixtures/judges_the_request/` (each a request, a
+builder's plan and a diff) and exits 1 unless `skipped_requirement`'s review ends `BLOCK` and names the
+requirement the plan and diff both skipped, and `unrequested_feature`'s review reports the feature the diff
+adds that nobody asked for. `tests/test_qa_lanes.py` covers its pass/fail logic with a fake `claude`, so CI
+spends no quota proving the script itself still works.
+
 ## Gating another repo
 
 The factory builds for other repos (`"repo"` in a trigger), and their PRs get the same three lanes plus the repo's

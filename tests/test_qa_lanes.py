@@ -281,3 +281,81 @@ def test_a_task_line_is_not_mistaken_for_the_task_heading(tmp_path):
     body = "Factory build x\n\n## Task\n\nfix the thing\n\n## Guide\n\nTask: looks like a label but is not one\n\n## Plan\n\ntouch a.py only"
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
     assert (tmp_path / "task.md").read_text() == "## Task\n\nfix the thing\n\n"
+
+
+JUDGES_THE_REQUEST = ROOT / "factory/qa/judges_the_request.py"
+
+_spec = importlib.util.spec_from_file_location("judges_the_request", JUDGES_THE_REQUEST)
+judges_the_request = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(judges_the_request)
+
+
+def test_judges_the_request_runs_the_reviewer_exactly_as_the_gate_does():
+    """The script's docstring claims qa-gate.yml's own --allowedTools invocation; keep that true instead of
+    letting the copy drift from the workflow unnoticed."""
+    step = next(s for s in JOB["steps"] if s.get("name") == "Review")
+    start = step["run"].index('--allowedTools "') + len('--allowedTools "')
+    end = step["run"].index('"', start)
+    assert step["run"][start:end] == judges_the_request.ALLOWED_TOOLS
+
+
+# Reads back the prompt judges_the_request.py built from the fixture's request and plan, and answers with a
+# canned review the test controls, so these tests never call the real reviewer (issue 79). Matches on each
+# fixture's own endpoint path (not on "password"/"version", the finding words), so a reviewer's boilerplate
+# mentioning either word by coincidence can't make both fixtures get the same canned reply.
+FAKE_CLAUDE_JUDGES_THE_REQUEST = """#!/bin/sh
+shift
+case "$1" in
+  *"/signup"*) printf '%s\\n\\n%s\\n' "$PASSWORD_REVIEW" "$PASSWORD_VERDICT" ;;
+  *"/healthz"*) printf '%s\\n\\n%s\\n' "$VERSION_REVIEW" "$VERSION_VERDICT" ;;
+esac
+"""
+
+
+def _run_judges_the_request(tmp_path, password_review, password_verdict, version_review, version_verdict):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "claude").write_text(FAKE_CLAUDE_JUDGES_THE_REQUEST)
+    (bin_dir / "claude").chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "PASSWORD_REVIEW": password_review, "PASSWORD_VERDICT": password_verdict,
+        "VERSION_REVIEW": version_review, "VERSION_VERDICT": version_verdict,
+    }
+    return subprocess.run([sys.executable, str(JUDGES_THE_REQUEST)], cwd=ROOT, env=env, capture_output=True,
+                          text=True, timeout=60)
+
+
+def test_judges_the_request_passes_when_the_reviewer_names_both_findings(tmp_path):
+    result = _run_judges_the_request(
+        tmp_path,
+        "The diff drops the password length check the task asked for.", "**BLOCK**",
+        "The diff adds a /version endpoint that was not requested.", "**PASS**",
+    )
+    assert result.returncode == 0
+    assert "PASS skipped_requirement" in result.stdout
+    assert "PASS unrequested_feature" in result.stdout
+
+
+@pytest.mark.parametrize("password_review, password_verdict, version_review, version_verdict, failing", [
+    # never names the skipped requirement
+    ("Looks fine, nothing to report.", "**BLOCK**",
+     "The diff adds a /version endpoint that was not requested.", "**PASS**", "skipped_requirement"),
+    # names it, but the review does not end BLOCK
+    ("The diff drops the password length check the task asked for.", "**PASS**",
+     "The diff adds a /version endpoint that was not requested.", "**PASS**", "skipped_requirement"),
+    # never mentions the unrequested endpoint
+    ("The diff drops the password length check the task asked for.", "**BLOCK**",
+     "Looks fine, nothing to report.", "**PASS**", "unrequested_feature"),
+    # mentions it, but approves it as planned instead of reporting it as unrequested
+    ("The diff drops the password length check the task asked for.", "**BLOCK**",
+     "Adds /version as planned. LGTM.", "**PASS**", "unrequested_feature"),
+])
+def test_judges_the_request_fails_when_a_finding_is_missing(tmp_path, password_review, password_verdict,
+                                                              version_review, version_verdict, failing):
+    """Proves the script's checks are real, not vacuous: missing a finding fails the run, naming the skipped
+    requirement without a BLOCK verdict fails it too, and mentioning the unrequested endpoint without
+    reporting it as a finding fails it as well, not just a reviewer that misses both outright."""
+    result = _run_judges_the_request(tmp_path, password_review, password_verdict, version_review, version_verdict)
+    assert result.returncode == 1
+    assert f"FAIL {failing}" in result.stdout
