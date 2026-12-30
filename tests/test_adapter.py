@@ -1321,7 +1321,7 @@ def test_a_request_inside_the_window_is_accepted(adapter, age):
     assert client.post("/trigger", content=BODY, headers=sign(BODY, int(time.time()) - age)).status_code == 202
 
 
-@pytest.mark.parametrize("age", [-301, 301])
+@pytest.mark.parametrize("age", [-303, 301])  # a future one ages into the window while the test runs, so it starts further out
 def test_a_stale_or_future_request_is_rejected_even_when_validly_signed(adapter, age):
     _, _, client = adapter
     response = client.post("/trigger", content=BODY, headers=sign(BODY, int(time.time()) - age))
