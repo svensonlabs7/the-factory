@@ -169,6 +169,10 @@ def _actions_log(run_id: str) -> Path:
     return LOG_DIR / f"{run_id}.actions.jsonl"
 
 
+def _steps_log(run_id: str) -> Path:
+    return LOG_DIR / f"{run_id}.steps.jsonl"
+
+
 def _log_action(run_id: str, event: str, **detail) -> None:
     """Append one JSON line to the run's action log. Never raises: a logging failure must never break a run."""
     try:
@@ -590,10 +594,10 @@ def _finish(run_id: str, status: str, **fields) -> None:
     log.info("Run %s %s", run_id, status)
 
 
-def _sandbox(workdir: Path, prompt: str, timeout: int, log, model: str = "") -> Optional[int]:
+def _sandbox(run_id: str, workdir: Path, prompt: str, timeout: int, log, model: str = "") -> Optional[int]:
     """Run the agent on `workdir` in the sandbox, with `model` if given; its exit code, or None if it passed `timeout`."""
     return sandbox.run([*AGENT_CMD, str(workdir), prompt, str(timeout - 300), *([model] if model else [])], workdir, timeout, log, DOCKER_BIN,
-                       env={**os.environ, "FACTORY_STEPS": str(Path(log.name).with_suffix(".steps.jsonl"))})
+                       env={**os.environ, "FACTORY_STEPS": str(_steps_log(run_id))})
 
 
 def _run_tests(run_id: str, target: Target, branch: str, head: str, changed: list[str]) -> str:
@@ -635,9 +639,9 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
             prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, task=task, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}")
             log_path = LOG_DIR / f"{run_id}.log"
             start = _log_size(log_path)
-            code = _sandbox(workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)
+            code = _sandbox(run_id, workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)
             if code and _pause_for_usage_limit(_log_since(log_path, start)):
-                code = _sandbox(workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)  # once, after the reset
+                code = _sandbox(run_id, workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)  # once, after the reset
             if code is None:
                 _log_action(run_id, "review_timed_out", lane=lane.check)
                 return None
@@ -680,7 +684,7 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
         if target.repo:  # after the scans, so they read only what the repo itself holds
             _seed_skills(workdir)
         _restore_notes(workdir, _load(run_id))
-        exit_code = _sandbox(workdir, prompt, AGENT_TIMEOUT, lf)
+        exit_code = _sandbox(run_id, workdir, prompt, AGENT_TIMEOUT, lf)
         if exit_code is None:
             _log_action(run_id, "round_finished", attempt=attempt, exit_code=None, timed_out=True, seconds=round(time.time() - started, 1))
             raise AgentTimedOut(attempt)
@@ -942,7 +946,7 @@ def command_data():
     return {
         "now": time.time(),
         "runs": dashboard.run_rows(runs, functools.partial(_run, GH_BIN)),
-        "feed": dashboard.feed(_read_jsonl(LOG_DIR / f"{shown}.steps.jsonl")) if shown else None,
+        "feed": dashboard.feed(_read_jsonl(_steps_log(shown))) if shown else None,
         "heartbeat": _heartbeat_fields(),
         "rejections": dashboard.rejection_counts(_read_jsonl(LOG_DIR / "rejected.jsonl")),
         "limits": {

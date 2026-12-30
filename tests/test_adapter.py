@@ -1762,7 +1762,7 @@ def test_the_agent_is_told_where_to_write_its_steps(adapter, monkeypatch):
     module, _, _ = adapter
     monkeypatch.setattr(module, "AGENT_CMD", ["sh", "-c", 'echo "$FACTORY_STEPS"'])
     with open(module.LOG_DIR / "abc00001.log", "w") as log:
-        assert module._sandbox(module.LOG_DIR, "p", 600, log) == 0
+        assert module._sandbox("abc00001", module.LOG_DIR, "p", 600, log) == 0
     assert (module.LOG_DIR / "abc00001.log").read_text().strip() == str(module.LOG_DIR / "abc00001.steps.jsonl")
 
 
