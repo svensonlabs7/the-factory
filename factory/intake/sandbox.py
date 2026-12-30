@@ -27,10 +27,10 @@ def _stop_containers(workdir: Path, docker: str) -> None:
         log.exception("Failed to stop the sandbox container for %s", workdir)
 
 
-def run(cmd: list[str], workdir: Path, timeout: int, out, docker: str) -> Optional[int]:
+def run(cmd: list[str], workdir: Path, timeout: int, out, docker: str, env: Optional[dict] = None) -> Optional[int]:
     """Run a command that starts a container on `workdir`; its exit code, or None if it passed `timeout`.
     Its own session, so a timeout can SIGTERM/SIGKILL the whole process group, not just this one process."""
-    process = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    process = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, env=env)
     try:
         return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:

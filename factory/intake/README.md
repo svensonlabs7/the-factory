@@ -12,7 +12,7 @@ Receives task payloads via HTTP and runs **Claude Code** on them inside an OpenH
 | `GET` | `/health` | Liveness check, runs in flight, and the commit loaded |
 | `GET` | `/ready` | 200 when a run could ship now; 503 lists what is wrong (Docker, `gh` login and its push access to this repo, Claude token, disk) |
 | `GET` | `/command` | Command, the operations dashboard (`command.html`, read from disk per request). `/` redirects here |
-| `GET` | `/command/data` | The dashboard's JSON: every run (newest first, task cut to 140 characters), each PR's state and checks, the heartbeat table, rejections by reason over 24 h, and the limits with the same pending and 24 h counts `/trigger` enforces |
+| `GET` | `/command/data` | The dashboard's JSON: every run (newest first, task cut to 140 characters), each PR's state and checks, the heartbeat table, the live run's newest tool calls and changed files (`feed`), rejections by reason over 24 h, and the limits with the same pending and 24 h counts `/trigger` enforces |
 
 ## How it works
 
@@ -29,7 +29,7 @@ Receives task payloads via HTTP and runs **Claude Code** on them inside an OpenH
 
 ## Command dashboard
 
-`/command` refreshes `/command/data` every 15 seconds. The grid has one row per day for the last 7 days and one square per daily run slot (30). PR state and checks come from one `gh pr view --json state,statusCheckRollup` per PR, cached for 60 seconds, and for good once the PR is merged or closed. If `gh` fails, that run is shown without PR detail. The cache lives in memory, so after a restart the first load calls `gh` once per PR, eight at a time. The tunnel serves the dashboard at `https://dash.svensonlabs.dev` (see `infra/cloudflare-tunnel/`).
+`/command` has three views. "The line" shows the current run moving through intake, plan, build, review and merge, with what waits on a person. "Agent at work" shows the run's tool calls, last edit, changed files and reviews (from `.steps.jsonl`, see `factory/build/README.md`; on another repo's run it includes the reviewers' calls). "All runs" has one square per run for the newest 60, the selected run's details, and the limits. Planning means a first round that has not edited a file yet. The page refreshes `/command/data` every 5 seconds while a run is live and every 15 otherwise. The images in `sky/` are inlined into the page, because the tunnel routes no other path. PR state and checks come from one `gh pr view --json state,statusCheckRollup` per PR, cached for 60 seconds, and for good once the PR is merged or closed. If `gh` fails, that run is shown without PR detail. The cache lives in memory, so after a restart the first load calls `gh` once per PR, eight at a time. The tunnel serves the dashboard at `https://dash.svensonlabs.dev` (see `infra/cloudflare-tunnel/`).
 
 ## Rejected requests
 
