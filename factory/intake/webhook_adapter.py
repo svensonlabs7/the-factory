@@ -20,7 +20,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
@@ -38,7 +37,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import auth, board, dashboard, readiness, reviews
+from factory.intake import auth, board, dashboard, readiness, repo_tests, reviews, sandbox
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -54,8 +53,9 @@ WEBHOOK_SECRETS = [s for s in (WEBHOOK_SECRET, os.environ.get("FACTORY_WEBHOOK_S
 FACTORY_ROOT = Path(os.environ.get("FACTORY_ROOT", "/Users/labs/projects/the-factory"))
 # Runs the agent in an OpenHands Docker sandbox. Called as: <command> <workdir> <prompt> <timeout-seconds>.
 AGENT_CMD = shlex.split(os.environ.get("FACTORY_AGENT_CMD", f"uv run -q --frozen --script {FACTORY_ROOT}/factory/build/run_agent.py"))
+# Runs another repo's own tests in a fresh container, with no agent or token. Called as: <command> <workdir> <script>.
+TEST_CMD = shlex.split(os.environ.get("FACTORY_TEST_CMD", f"{FACTORY_ROOT}/factory/build/run_tests.sh"))
 AGENT_TIMEOUT = 1800  # 30-minute cap on a build round; the only hard deadline (the agent's own limit is an idle timeout)
-AGENT_TIMEOUT_GRACE = 30  # seconds a timed-out round's SIGTERM gets before the process group is SIGKILLed
 # Repos a trigger may name besides this one: FACTORY_REPOS in .env, comma separated "owner/name". Anything else is a 403.
 ALLOWED_REPOS = {r.strip().lower() for r in os.environ.get("FACTORY_REPOS", "").split(",") if r.strip()}
 REPO_URL = os.environ.get("FACTORY_REPO_URL", "https://github.com/{repo}.git")
@@ -288,7 +288,10 @@ def _read_note(workdir: Path, name: str) -> str:
     path = _plain_file(workdir, f"{NOTES_DIR}/{name}")
     if not path:
         return ""
-    text = path.read_text(errors="replace")[:NOTE_LIMIT].strip()
+    return _without_secrets(path.read_text(errors="replace")[:NOTE_LIMIT].strip())
+
+
+def _without_secrets(text: str) -> str:
     leak = subprocess.run(["gitleaks", "stdin", "--no-banner", "--redact"], input=text, capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
     return "" if leak.returncode else text
 
@@ -356,21 +359,6 @@ class AgentFailed(Exception):
 class AgentTimedOut(Exception):
     def __init__(self, attempt: int):
         self.attempt = attempt
-
-
-def _stop_containers(workdir: Path) -> None:
-    """Stop every container whose volume mount is `workdir`. The sandbox runs with --rm, so this both ends the
-    container and removes it. Never raises: a stuck or missing docker must not stop the round from finishing
-    as a timeout, it only means the container outlives the run a little longer."""
-    try:
-        ids = subprocess.run(
-            [DOCKER_BIN, "ps", "-q", "--filter", f"volume={workdir}"],
-            capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
-        ).stdout.split()
-        if ids:
-            subprocess.run([DOCKER_BIN, "stop", *ids], capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
-    except Exception:
-        log.exception("Failed to stop the sandbox container for %s", workdir)
 
 
 def _run(*cmd: str, cwd: Path = FACTORY_ROOT, retry: bool = False) -> str:
@@ -603,22 +591,24 @@ def _finish(run_id: str, status: str, **fields) -> None:
 
 
 def _sandbox(workdir: Path, prompt: str, timeout: int, log, model: str = "") -> Optional[int]:
-    """Run the agent on `workdir` in the sandbox, with `model` if given; its exit code, or None if it passed `timeout`.
-    Its own session, so a timeout can SIGTERM/SIGKILL the whole process group, not just this one process."""
-    process = subprocess.Popen([*AGENT_CMD, str(workdir), prompt, str(timeout - 300), *([model] if model else [])], stdout=log,
-                               stderr=subprocess.STDOUT, start_new_session=True,
-                               env={**os.environ, "FACTORY_STEPS": str(Path(log.name).with_suffix(".steps.jsonl"))})
-    try:
-        return process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _stop_containers(workdir)
-        os.killpg(process.pid, signal.SIGTERM)
-        try:
-            process.wait(timeout=AGENT_TIMEOUT_GRACE)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-        return None
+    """Run the agent on `workdir` in the sandbox, with `model` if given; its exit code, or None if it passed `timeout`."""
+    return sandbox.run([*AGENT_CMD, str(workdir), prompt, str(timeout - 300), *([model] if model else [])], workdir, timeout, log, DOCKER_BIN,
+                       env={**os.environ, "FACTORY_STEPS": str(Path(log.name).with_suffix(".steps.jsonl"))})
+
+
+def _run_tests(run_id: str, target: Target, branch: str, head: str, changed: list[str]) -> str:
+    """The `tests` lane: the repo's own tests on a fresh clone of the PR, so a pass is not the builder's word."""
+    log_path = LOG_DIR / f"{run_id}.log"
+    with _checkout(f"{run_id}-tests", "review/tests", branch, target) as workdir, open(log_path, "a") as lf:
+        _run("git", "reset", "--quiet", "--hard", head, cwd=workdir)  # the commit the status is posted on
+        if not _plain_file(workdir, repo_tests.SCRIPT):
+            return repo_tests.MISSING
+        lf.write("===== tests =====\n")
+        lf.flush()
+        start = _log_size(log_path)
+        code = sandbox.run([*TEST_CMD, str(workdir), repo_tests.SCRIPT], workdir, repo_tests.TIMEOUT, lf, DOCKER_BIN)
+        output = _without_secrets(_log_since(log_path, start)) or "(no output, or withheld because gitleaks found a secret in it)"
+        return repo_tests.review(code, output, script_changed=repo_tests.SCRIPT in changed)
 
 
 def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) -> tuple[dict[str, str], str, list[str]]:
@@ -634,6 +624,8 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
     task = run.get("task") or ""
 
     def run_lane(lane: reviews.Lane) -> Optional[str]:
+        if lane is reviews.TESTS:
+            return _run_tests(run_id, target, branch, head, changed)
         with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target) as workdir, \
                 open(LOG_DIR / f"{run_id}.log", "a") as lf:
             _run("git", "fetch", "--quiet", "origin", f"{branch}:pr-head", cwd=workdir, retry=True)

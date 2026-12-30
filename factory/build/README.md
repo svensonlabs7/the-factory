@@ -12,6 +12,9 @@ credentials. `CLAUDE_CODE_OAUTH_TOKEN` reaches it as a container environment var
 SDK masks `acp_env` when it sends it to the server. The Docker VM mounts only the home directory,
 so run directories live under it. SDK and image versions must match: 1.54.0, set at the top of `run_agent.py`.
 
+`run_tests.sh` runs another repo's own tests in the same image and network, with no agent and no token (`../qa/README.md`,
+"Gating another repo").
+
 ## Live steps
 
 `steps.py` turns each tool call the agent makes into one line of `.factory-logs/<run_id>.steps.jsonl` (`FACTORY_STEPS`, set

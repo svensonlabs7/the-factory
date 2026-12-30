@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: factory/qa/create.sh owner/name [private|public]
 # Creates a new app's repo ready for the factory: its first commit on main is only a README, and protect.sh then
-# requires the three review lanes, which the factory runs itself and posts as commit statuses (reviews.py), so the repo
+# requires the gate's lanes, which the factory runs itself and posts as commit statuses (reviews.py), so the repo
 # holds no workflow and no token. That commit is the one direct push to a base branch the factory makes, because an
 # empty repo has no base to open a PR against; the app itself comes by PR.
 # Safe to run again: a repo whose creation stopped part-way (created but empty, or holding only that commit) is
