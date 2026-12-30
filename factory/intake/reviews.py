@@ -27,6 +27,9 @@ LANES = (
     Lane("ux-laws", "/ux-laws", "sonnet", paths=r"\.(html?|css|scss|jsx?|tsx?|vue|svelte)$|(^|/)templates/",
          ignores="vendor/"),
 )
+# Another repo's PRs also get its own tests, run by the adapter with no model. This repo's run in tests.yml.
+TESTS = Lane("tests", skill="", model="")
+REPO_LANES = (TESTS, *LANES)
 SKILLS = tuple(lane.skill.lstrip("/") for lane in LANES)  # copied over a repo's own of the same name for its review
 REVIEW_FILE = "review.md"  # where a sandboxed reviewer writes, in the notes folder outside the commit
 REVIEW_NOT_RUN = "REVIEW-NOT-RUN"  # starts a review whose reviewer failed: not a finding, so no fix round is spent on it
@@ -79,7 +82,7 @@ def gate(changed: list[str], run_lane: Callable[[Lane], Optional[str]], post: Ca
     never left pending. Lanes run one at a time: the sandbox VM is sized for one agent. Returns each lane's result, its
     review text, and the lanes whose reviewer did not finish (REVIEW_NOT_RUN, not a finding)."""
     results, texts, not_run = {}, {}, []
-    for each in LANES:
+    for each in REPO_LANES:
         if not in_scope(each, changed):
             results[each.check] = "pass"
             post(each, "success", "No file in this lane's scope changed")
