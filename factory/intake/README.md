@@ -12,7 +12,7 @@ Receives task payloads via HTTP and runs **Claude Code** on them inside an OpenH
 | `GET` | `/health` | Liveness check, runs in flight, and the commit loaded |
 | `GET` | `/ready` | 200 when a run could ship now; 503 lists what is wrong (Docker, `gh` login and its push access to this repo, Claude token, disk) |
 | `GET` | `/command` | Command, the operations dashboard (`command.html`, read from disk per request). `/` redirects here |
-| `GET` | `/command/data` | The dashboard's JSON: every run (newest first, task cut to 140 characters), each PR's state and checks, the heartbeat table, rejections by reason over 24 h, and the limits with the same pending and 24 h counts `/trigger` enforces |
+| `GET` | `/command/data` | The dashboard's JSON: every run (newest first, task cut to 140 characters), each PR's state and checks, the heartbeat table, the live run's newest tool calls and changed files (`feed`), rejections by reason over 24 h, and the limits with the same pending and 24 h counts `/trigger` enforces |
 
 ## How it works
 
@@ -29,7 +29,7 @@ Receives task payloads via HTTP and runs **Claude Code** on them inside an OpenH
 
 ## Command dashboard
 
-`/command` refreshes `/command/data` every 15 seconds. The grid has one row per day for the last 7 days and one square per daily run slot (30). PR state and checks come from one `gh pr view --json state,statusCheckRollup` per PR, cached for 60 seconds, and for good once the PR is merged or closed. If `gh` fails, that run is shown without PR detail. The cache lives in memory, so after a restart the first load calls `gh` once per PR, eight at a time. The tunnel serves the dashboard at `https://dash.svensonlabs.dev` (see `infra/cloudflare-tunnel/`).
+`/command` has three views. "The line" shows the current run moving through intake, plan, build, review and merge, with what waits on a person. "Agent at work" shows the run's tool calls, last edit, changed files and reviews (from `.steps.jsonl`, see `factory/build/README.md`; on another repo's run it includes the reviewers' calls). "All runs" has one square per run for the newest 60, the selected run's details, and the limits. Planning means a first round that has not edited a file yet. The page refreshes `/command/data` every 5 seconds while a run is live and every 15 otherwise. The images in `sky/` are inlined into the page, because the tunnel routes no other path. PR state and checks come from one `gh pr view --json state,statusCheckRollup` per PR, cached for 60 seconds, and for good once the PR is merged or closed. If `gh` fails, that run is shown without PR detail. The cache lives in memory, so after a restart the first load calls `gh` once per PR, eight at a time. The tunnel serves the dashboard at `https://dash.svensonlabs.dev` (see `infra/cloudflare-tunnel/`).
 
 ## Rejected requests
 
@@ -162,14 +162,14 @@ BODY='{"task": "A habit tracker for one person, with a weekly summary", "repo": 
 ```
 
 The name must be under `FACTORY_NEW_REPO_OWNER` (it need not be in `FACTORY_REPOS`). `factory/qa/create.sh` creates the
-repo with one commit on `main`, a README, and requires the three review lanes with `protect.sh`; the factory runs those
+repo with one commit on `main`, a README, and requires the gate's lanes with `protect.sh`; the factory runs those
 lanes itself, so the repo needs no workflow and no token. That commit is the one direct push to a base branch the
 factory makes: an empty repo has no base to open a PR against. A creation that stopped part-way (created but empty, or
 holding only that commit, say after a restart or a failed `protect.sh`) is finished when the same trigger is sent
 again; a repo with any other history is refused and left alone. On the free plan a private repo stops at `protect.sh`
 with GitHub's reason. The builder then follows `new_app_task.md`, in one PR: the spec (`CLAUDE.md`: pinned stack,
 structure, test strategy, constraints) before any code, `docs/why.md`, the smallest app that meets the request with
-tests, and `.factory/env.md`. Add the repo to `FACTORY_REPOS` to send it more work.
+tests, `.factory/test.sh` and `.factory/env.md`. Add the repo to `FACTORY_REPOS` to send it more work.
 
 ## Onboarding a repo
 
@@ -180,8 +180,8 @@ folder) that reads only the files an agent reads first and answers whether they 
 fetch and run remote code, switch off checks, or run code beyond the project's build and test. Malicious ends the
 run; no verdict is "the scan failed to run". It costs one Sonnet call per round of the onboarding run (fix rounds repeat
 it, since the next builder reads what the last wrote), with at most 80,000 characters of files (about 20,000 tokens);
-each call's measured tokens and cost go to the run's log. A repo is onboarded once, in at most 3 rounds. Then the builder follows `onboard_task.md`: it writes `.factory/env.md`
-(the install, build and test commands with their results, first line `Status: pass` or `Status: fail: <why>`), runs
+each call's measured tokens and cost go to the run's log. A repo is onboarded once, in at most 3 rounds. Then the builder follows `onboard_task.md`: it writes `.factory/test.sh`
+(installs, builds and runs every test; the gate runs it on each PR), `.factory/env.md` (its result, first line `Status: pass` or `Status: fail: <why>`), runs
 floorplan, and writes the repo's `CLAUDE.md` as a short brief with a text map. The scans' verdicts go in the PR description, not
 in the repo, because the repo cannot verify them. The request is included only as context. The PR goes through the gate like any other, and the HTML map is kept
 at `.factory-logs/<run>.map.html`. Once that PR is merged, send the request again: every later run checks for
@@ -238,6 +238,7 @@ The old secret stays valid for as long as `FACTORY_WEBHOOK_SECRET_PREVIOUS` is s
 | `FACTORY_ROOT` | `/Users/labs/projects/the-factory` | Checkout the service runs from. Tests point it at a temporary repo |
 | `CLAUDE_CODE_OAUTH_TOKEN` | *(required for real runs)* | Pro plan token from `claude setup-token`. Forwarded into the sandbox |
 | `FACTORY_AGENT_CMD` | `uv run -q --script factory/build/run_agent.py` | Command that runs the agent. Called as `<command> <workdir> <prompt> <timeout-seconds>` |
+| `FACTORY_TEST_CMD` | `factory/build/run_tests.sh` | Command that runs another repo's own tests. Called as `<command> <workdir> <script>` |
 | `GH_BIN` | `gh` | Used on the host to open the PR. Tests replace it |
 
 ## Prior art

@@ -21,6 +21,8 @@ from openhands.sdk import Conversation
 from openhands.sdk.agent import ACPAgent
 from openhands.workspace import DockerWorkspace
 
+from steps import recorder
+
 # Pinned by digest. The tag is 1.54.0-python, which must match the SDK versions above.
 SERVER_IMAGE = "ghcr.io/openhands/agent-server@sha256:082368832a7e48087b64da38c7b2cf2442dd7621fde69f8d06ed52283ff136f8"
 SANDBOX_DIR = "/workspace/project"
@@ -63,6 +65,8 @@ with SandboxWorkspace(
     network="factory-sandbox",
     forward_env=["CLAUDE_CODE_OAUTH_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ANTHROPIC_MODEL"],
 ) as workspace:
-    conversation = Conversation(agent=agent, workspace=workspace)
+    # The callback runs here, on the host, as each tool call reaches us; the sandbox cannot see or write the feed file.
+    feed = os.environ.get("FACTORY_STEPS")
+    conversation = Conversation(agent=agent, workspace=workspace, callbacks=[recorder(Path(feed), SANDBOX_DIR)] if feed else [])
     conversation.send_message(prompt)
     conversation.run()

@@ -20,7 +20,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
@@ -38,7 +37,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import auth, board, dashboard, readiness, reviews
+from factory.intake import auth, board, dashboard, readiness, repo_tests, reviews, sandbox
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -54,8 +53,9 @@ WEBHOOK_SECRETS = [s for s in (WEBHOOK_SECRET, os.environ.get("FACTORY_WEBHOOK_S
 FACTORY_ROOT = Path(os.environ.get("FACTORY_ROOT", "/Users/labs/projects/the-factory"))
 # Runs the agent in an OpenHands Docker sandbox. Called as: <command> <workdir> <prompt> <timeout-seconds>.
 AGENT_CMD = shlex.split(os.environ.get("FACTORY_AGENT_CMD", f"uv run -q --frozen --script {FACTORY_ROOT}/factory/build/run_agent.py"))
+# Runs another repo's own tests in a fresh container, with no agent or token. Called as: <command> <workdir> <script>.
+TEST_CMD = shlex.split(os.environ.get("FACTORY_TEST_CMD", f"{FACTORY_ROOT}/factory/build/run_tests.sh"))
 AGENT_TIMEOUT = 1800  # 30-minute cap on a build round; the only hard deadline (the agent's own limit is an idle timeout)
-AGENT_TIMEOUT_GRACE = 30  # seconds a timed-out round's SIGTERM gets before the process group is SIGKILLed
 # Repos a trigger may name besides this one: FACTORY_REPOS in .env, comma separated "owner/name". Anything else is a 403.
 ALLOWED_REPOS = {r.strip().lower() for r in os.environ.get("FACTORY_REPOS", "").split(",") if r.strip()}
 REPO_URL = os.environ.get("FACTORY_REPO_URL", "https://github.com/{repo}.git")
@@ -167,6 +167,10 @@ def _update(run_id: str, /, **fields) -> None:
 
 def _actions_log(run_id: str) -> Path:
     return LOG_DIR / f"{run_id}.actions.jsonl"
+
+
+def _steps_log(run_id: str) -> Path:
+    return LOG_DIR / f"{run_id}.steps.jsonl"
 
 
 def _log_action(run_id: str, event: str, **detail) -> None:
@@ -288,7 +292,10 @@ def _read_note(workdir: Path, name: str) -> str:
     path = _plain_file(workdir, f"{NOTES_DIR}/{name}")
     if not path:
         return ""
-    text = path.read_text(errors="replace")[:NOTE_LIMIT].strip()
+    return _without_secrets(path.read_text(errors="replace")[:NOTE_LIMIT].strip())
+
+
+def _without_secrets(text: str) -> str:
     leak = subprocess.run(["gitleaks", "stdin", "--no-banner", "--redact"], input=text, capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
     return "" if leak.returncode else text
 
@@ -356,21 +363,6 @@ class AgentFailed(Exception):
 class AgentTimedOut(Exception):
     def __init__(self, attempt: int):
         self.attempt = attempt
-
-
-def _stop_containers(workdir: Path) -> None:
-    """Stop every container whose volume mount is `workdir`. The sandbox runs with --rm, so this both ends the
-    container and removes it. Never raises: a stuck or missing docker must not stop the round from finishing
-    as a timeout, it only means the container outlives the run a little longer."""
-    try:
-        ids = subprocess.run(
-            [DOCKER_BIN, "ps", "-q", "--filter", f"volume={workdir}"],
-            capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
-        ).stdout.split()
-        if ids:
-            subprocess.run([DOCKER_BIN, "stop", *ids], capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
-    except Exception:
-        log.exception("Failed to stop the sandbox container for %s", workdir)
 
 
 def _run(*cmd: str, cwd: Path = FACTORY_ROOT, retry: bool = False) -> str:
@@ -602,22 +594,25 @@ def _finish(run_id: str, status: str, **fields) -> None:
     log.info("Run %s %s", run_id, status)
 
 
-def _sandbox(workdir: Path, prompt: str, timeout: int, log, model: str = "") -> Optional[int]:
-    """Run the agent on `workdir` in the sandbox, with `model` if given; its exit code, or None if it passed `timeout`.
-    Its own session, so a timeout can SIGTERM/SIGKILL the whole process group, not just this one process."""
-    process = subprocess.Popen([*AGENT_CMD, str(workdir), prompt, str(timeout - 300), *([model] if model else [])], stdout=log,
-                               stderr=subprocess.STDOUT, start_new_session=True)
-    try:
-        return process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _stop_containers(workdir)
-        os.killpg(process.pid, signal.SIGTERM)
-        try:
-            process.wait(timeout=AGENT_TIMEOUT_GRACE)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-        return None
+def _sandbox(run_id: str, workdir: Path, prompt: str, timeout: int, log, model: str = "") -> Optional[int]:
+    """Run the agent on `workdir` in the sandbox, with `model` if given; its exit code, or None if it passed `timeout`."""
+    return sandbox.run([*AGENT_CMD, str(workdir), prompt, str(timeout - 300), *([model] if model else [])], workdir, timeout, log, DOCKER_BIN,
+                       env={**os.environ, "FACTORY_STEPS": str(_steps_log(run_id))})
+
+
+def _run_tests(run_id: str, target: Target, branch: str, head: str, changed: list[str]) -> str:
+    """The `tests` lane: the repo's own tests on a fresh clone of the PR, so a pass is not the builder's word."""
+    log_path = LOG_DIR / f"{run_id}.log"
+    with _checkout(f"{run_id}-tests", "review/tests", branch, target) as workdir, open(log_path, "a") as lf:
+        _run("git", "reset", "--quiet", "--hard", head, cwd=workdir)  # the commit the status is posted on
+        if not _plain_file(workdir, repo_tests.SCRIPT):
+            return repo_tests.MISSING
+        lf.write("===== tests =====\n")
+        lf.flush()
+        start = _log_size(log_path)
+        code = sandbox.run([*TEST_CMD, str(workdir), repo_tests.SCRIPT], workdir, repo_tests.TIMEOUT, lf, DOCKER_BIN)
+        output = _without_secrets(_log_since(log_path, start)) or "(no output, or withheld because gitleaks found a secret in it)"
+        return repo_tests.review(code, output, script_changed=repo_tests.SCRIPT in changed)
 
 
 def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) -> tuple[dict[str, str], str, list[str]]:
@@ -633,6 +628,8 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
     task = run.get("task") or ""
 
     def run_lane(lane: reviews.Lane) -> Optional[str]:
+        if lane is reviews.TESTS:
+            return _run_tests(run_id, target, branch, head, changed)
         with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target) as workdir, \
                 open(LOG_DIR / f"{run_id}.log", "a") as lf:
             _run("git", "fetch", "--quiet", "origin", f"{branch}:pr-head", cwd=workdir, retry=True)
@@ -642,9 +639,9 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
             prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, task=task, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}")
             log_path = LOG_DIR / f"{run_id}.log"
             start = _log_size(log_path)
-            code = _sandbox(workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)
+            code = _sandbox(run_id, workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)
             if code and _pause_for_usage_limit(_log_since(log_path, start)):
-                code = _sandbox(workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)  # once, after the reset
+                code = _sandbox(run_id, workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)  # once, after the reset
             if code is None:
                 _log_action(run_id, "review_timed_out", lane=lane.check)
                 return None
@@ -687,7 +684,7 @@ def _build(run_id: str, attempt: int, prompt: str, branch: str, since: str, targ
         if target.repo:  # after the scans, so they read only what the repo itself holds
             _seed_skills(workdir)
         _restore_notes(workdir, _load(run_id))
-        exit_code = _sandbox(workdir, prompt, AGENT_TIMEOUT, lf)
+        exit_code = _sandbox(run_id, workdir, prompt, AGENT_TIMEOUT, lf)
         if exit_code is None:
             _log_action(run_id, "round_finished", attempt=attempt, exit_code=None, timed_out=True, seconds=round(time.time() - started, 1))
             raise AgentTimedOut(attempt)
@@ -932,7 +929,7 @@ async def heartbeat():
 
 @app.get("/command")
 async def command():
-    return HTMLResponse(Path(__file__).with_name("command.html").read_text())
+    return HTMLResponse(dashboard.page())
 
 
 @app.get("/")
@@ -945,9 +942,11 @@ def command_data():
     """Everything the dashboard shows. A plain def, so FastAPI runs it in a worker thread and gh never blocks the loop."""
     runs = sorted(_runs(), key=lambda run: run.get("queued_at", 0), reverse=True)
     pending, today = _capacity(runs)
+    shown = next((run["run_id"] for run in runs if run.get("status") in ("running", "qa")), None)
     return {
         "now": time.time(),
         "runs": dashboard.run_rows(runs, functools.partial(_run, GH_BIN)),
+        "feed": dashboard.feed(_read_jsonl(_steps_log(shown))) if shown else None,
         "heartbeat": _heartbeat_fields(),
         "rejections": dashboard.rejection_counts(_read_jsonl(LOG_DIR / "rejected.jsonl")),
         "limits": {

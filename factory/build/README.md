@@ -12,6 +12,17 @@ credentials. `CLAUDE_CODE_OAUTH_TOKEN` reaches it as a container environment var
 SDK masks `acp_env` when it sends it to the server. The Docker VM mounts only the home directory,
 so run directories live under it. SDK and image versions must match: 1.54.0, set at the top of `run_agent.py`.
 
+`run_tests.sh` runs another repo's own tests in the same image and network, with no agent and no token (`../qa/README.md`,
+"Gating another repo").
+
+## Live steps
+
+`steps.py` turns each tool call the agent makes into one line of `.factory-logs/<run_id>.steps.jsonl` (`FACTORY_STEPS`, set
+by the adapter): the time, the kind of call, its title and, for an edit, the file, the lines added and removed and up to
+eight changed lines. The SDK streams the calls to a callback in `run_agent.py`, on the host, so the sandbox never sees
+the file. The dashboard's "Agent at work" view reads it. A failure to record is printed to the run's log and never stops
+the build.
+
 ## Network lock-down
 
 The sandbox holds the Claude token, so it must not reach arbitrary hosts. Before every run, `egress.sh`:

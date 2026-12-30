@@ -26,7 +26,7 @@ def fake_gh(tmp_path, body):
 def test_protect_requires_the_statuses_the_factory_posts_for_each_lane():
     protect = (ROOT / "factory/qa/protect.sh").read_text()
     contexts = json.loads(re.search(r"<<'JSON'.*?\n(.*?)\nJSON", protect, re.S)[1])["required_status_checks"]["contexts"]
-    assert contexts == [f"gate / {lane.check}" for lane in reviews.LANES]
+    assert contexts == [f"gate / {lane.check}" for lane in reviews.REPO_LANES]
     assert set(reviews.SKILLS) == {lane.skill.lstrip("/") for lane in reviews.LANES}
 
 
@@ -124,7 +124,7 @@ def test_create_finishes_a_creation_that_stopped_part_way_and_refuses_a_repo_wit
 
 def test_the_lane_loop_gives_every_lane_a_final_status_even_when_one_breaks_or_times_out():
     posted = []
-    outcomes = {"thermo-nuclear": RuntimeError("fetch failed"), "ponytail-review": None}
+    outcomes = {"tests": "**PASS**", "thermo-nuclear": RuntimeError("fetch failed"), "ponytail-review": None}
 
     def run_lane(lane):
         outcome = outcomes[lane.check]
@@ -134,10 +134,10 @@ def test_the_lane_loop_gives_every_lane_a_final_status_even_when_one_breaks_or_t
 
     results, texts, not_run = reviews.gate(["app.py"], run_lane, lambda lane, state, why: posted.append((lane.check, state, why)))
     finals = {check: state for check, state, _ in posted if state != "pending"}
-    assert finals == {"thermo-nuclear": "error", "ponytail-review": "error", "ux-laws": "success"}  # none left pending
+    assert finals == {"tests": "success", "thermo-nuclear": "error", "ponytail-review": "error", "ux-laws": "success"}  # none left pending
     assert not_run == ["thermo-nuclear", "ponytail-review"] and results["ux-laws"] == "pass"  # ux-laws: no UI file changed
     assert "could not run (RuntimeError)" in texts["thermo-nuclear"] and "passed the 15-minute limit" in texts["ponytail-review"]
-    assert all(text.startswith(reviews.REVIEW_NOT_RUN) for text in texts.values())
+    assert all(texts[check].startswith(reviews.REVIEW_NOT_RUN) for check in not_run)
 
 
 @pytest.mark.parametrize("review, final, result", [("Fine.\n**PASS**", "success", "pass"), ("Two bugs.\n**BLOCK**", "failure", "fail"),

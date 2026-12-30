@@ -1,16 +1,27 @@
 """What the operations dashboard (/command/data) shows about each PR and about rejected requests. The adapter passes in
 how to call gh and the rejection log's entries, so this module reads no configuration of its own."""
+import base64
 import json
 import logging
+import re
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Callable, Optional
 
 RUN_FIELDS = ("run_id", "status", "attempt", "fix_rounds", "branch", "repo", "pr_url", "queued_at", "started_at", "finished_at", "blocking_reason", "error")
 PR_CACHE_TTL = 60  # seconds an open PR's state is reused; a merged or closed PR never changes, so it is kept for good
 _pr_cache: dict[str, tuple[float, dict]] = {}
+FEED_STEPS = 40  # the newest tool calls the dashboard lists
 log = logging.getLogger("factory.intake")
+
+
+def page() -> str:
+    """command.html with its sky/ images inlined, because the tunnel routes only /command and /command/data."""
+    here = Path(__file__).parent
+    return re.sub(r"sky/[\w-]+\.webp", lambda image: "data:image/webp;base64," + base64.b64encode((here / image[0]).read_bytes()).decode(),
+                  (here / "command.html").read_text())
 
 
 def check_result(check: dict) -> str:
@@ -45,6 +56,21 @@ def run_rows(runs: list[dict], gh: Callable[..., str]) -> list[dict]:
     with ThreadPoolExecutor(max_workers=8) as pool:
         prs = dict(zip(urls, pool.map(lambda url: pr_state(url, gh), urls)))
     return [{**{key: run.get(key) for key in RUN_FIELDS}, "task": run.get("task", "")[:140], "pr": prs.get(run.get("pr_url"))} for run in runs]
+
+
+def feed(entries: list[dict]) -> dict:
+    """The live run's newest tool calls, oldest first, and the lines it has added and removed in each file. A call is
+    logged when it starts and when it ends, so the later entry updates the earlier one and keeps its start time."""
+    calls: dict[str, dict] = {}
+    for entry in entries:
+        calls[entry["id"]] = {**entry, "time": calls.get(entry["id"], entry)["time"]}
+    files: dict[str, list[int]] = {}
+    for call in calls.values():
+        if call.get("path") and call["status"] == "completed" and not call["path"].startswith(".git/"):  # the builder's notes
+            total = files.setdefault(call["path"], [0, 0])
+            total[0] += call["added"]
+            total[1] += call["removed"]
+    return {"steps": list(calls.values())[-FEED_STEPS:], "files": files}
 
 
 def rejection_counts(entries: list[dict]) -> dict:

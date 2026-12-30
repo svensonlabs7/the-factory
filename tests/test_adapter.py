@@ -96,6 +96,7 @@ if [ -n "$FAKE_USAGE_LIMIT" ]; then
     fi
 fi
 [ -n "$FAKE_MAP" ] && { mkdir -p floorplan; echo map > floorplan/index.html; }
+[ -n "$FAKE_TEST_SCRIPT" ] && { mkdir -p .factory; echo "$FAKE_TEST_SCRIPT" > .factory/test.sh; }
 if [ "${FAKE_COMMIT:-1}" = 1 ]; then
     echo "change $$ ${FAKE_SECRET:-}" > change.txt
     git add -A
@@ -103,6 +104,16 @@ if [ "${FAKE_COMMIT:-1}" = 1 ]; then
 fi
 sleep "${FAKE_SLEEP:-0}"
 exit "${FAKE_EXIT:-0}"
+"""
+
+
+# The repo's own tests, without a container: runs the script and reports like run_tests.sh. FAKE_TEST_EXIT is a sandbox that
+# could not start.
+FAKE_TESTS = """#!/bin/sh
+cd "$1" || exit 2
+git rev-parse HEAD >> "$FAKE_AGENT_STATE/tested"
+[ -n "$FAKE_TEST_EXIT" ] && exit "$FAKE_TEST_EXIT"
+sh "$2" || exit 1
 """
 
 
@@ -231,13 +242,14 @@ def adapter(tmp_path, monkeypatch):
     (tmp_path / "gh-state").mkdir()
     (tmp_path / "agent-state").mkdir()
     (tmp_path / "docker-state").mkdir()
-    for name, body in (("fake-agent.sh", FAKE_AGENT), ("fake-gh.py", FAKE_GH), ("fake-docker.py", FAKE_DOCKER)):
+    for name, body in (("fake-agent.sh", FAKE_AGENT), ("fake-tests.sh", FAKE_TESTS), ("fake-gh.py", FAKE_GH), ("fake-docker.py", FAKE_DOCKER)):
         (tmp_path / name).write_text(body)
         (tmp_path / name).chmod(0o755)
 
     monkeypatch.setenv("FACTORY_WEBHOOK_SECRET", SECRET)
     monkeypatch.setenv("FACTORY_ROOT", str(root))
     monkeypatch.setenv("FACTORY_AGENT_CMD", str(tmp_path / "fake-agent.sh"))
+    monkeypatch.setenv("FACTORY_TEST_CMD", str(tmp_path / "fake-tests.sh"))
     monkeypatch.setenv("GH_BIN", str(tmp_path / "fake-gh.py"))
     monkeypatch.setenv("DOCKER_BIN", str(tmp_path / "fake-docker.py"))
     monkeypatch.setenv("FAKE_GH_STATE", str(tmp_path / "gh-state"))
@@ -285,6 +297,7 @@ def foreign(tmp_path, monkeypatch):
     (seed / "app.txt").write_text("app")
     (seed / ".factory").mkdir()
     (seed / ".factory/env.md").write_text("Status: pass\n")  # onboarded already; the onboarding tests take it away
+    (seed / ".factory/test.sh").write_text("echo 3 passed\n")
     git(seed, "add", "-A")
     git(seed, "commit", "-q", "-m", "seed")
     git(seed, "push", "-q", "origin", "HEAD:trunk")
@@ -314,6 +327,7 @@ def new_app(foreign, tmp_path, monkeypatch):
     script.write_text(FAKE_CREATE.replace("TMP", str(tmp_path)))
     monkeypatch.setenv("FACTORY_CREATE_CMD", f"sh {script}")
     monkeypatch.setenv("FACTORY_NEW_REPO_OWNER", "Acme")
+    monkeypatch.setenv("FAKE_TEST_SCRIPT", "echo 1 passed")  # the builder of a new app writes its test script too
     monkeypatch.setenv("FAKE_BASE", "main")
 
 
@@ -573,7 +587,7 @@ def test_an_unrelated_agent_failure_is_not_treated_as_a_usage_limit(adapter, mon
 def test_a_timed_out_round_stops_its_container_and_process_then_ends_the_run(adapter, monkeypatch):
     module, root, client = adapter
     monkeypatch.setattr(module, "AGENT_TIMEOUT", 1)
-    monkeypatch.setattr(module, "AGENT_TIMEOUT_GRACE", 1)
+    monkeypatch.setattr(module.sandbox, "TIMEOUT_GRACE", 1)
     monkeypatch.setenv("FAKE_SLEEP", "5")
     monkeypatch.setenv("FAKE_IGNORE_TERM", "1")  # forces the SIGKILL path, not just SIGTERM
 
@@ -762,7 +776,7 @@ def test_a_run_for_another_repo_builds_pushes_and_opens_its_pr_there(foreign_app
     # The branch went to the other repo, off its default branch, and not to this one.
     assert git(foreign, "rev-list", "--count", f"trunk..factory/{run_id}") == "1"
     assert f"factory/{run_id}" not in git(root, "ls-remote", "origin")
-    assert set(git(foreign, "ls-tree", "-r", "--name-only", f"factory/{run_id}").split()) == {"app.txt", ".factory/env.md", "change.txt"}  # no seeded skills
+    assert set(git(foreign, "ls-tree", "-r", "--name-only", f"factory/{run_id}").split()) == {"app.txt", ".factory/env.md", ".factory/test.sh", "change.txt"}  # no seeded skills
     create = (root.parent / "gh-state" / "create-args").read_text()
     assert "--repo acme/app" in create and "--base trunk" in create
     assert "skills=yes" in (root / ".factory-logs" / f"{run_id}.log").read_text()  # the builder had the factory's skills
@@ -780,11 +794,58 @@ def test_another_repos_pr_is_reviewed_here_and_its_statuses_and_comment_are_post
     head = git(foreign_app[0], "rev-parse", f"factory/{run_id}")
     assert all(f"repos/acme/app/statuses/{head}" in c for c in statuses)
     finals = {c.split("context=gate / ")[1].split(" -f ")[0]: c.split("state=")[1].split()[0] for c in statuses if "state=pending" not in c}
-    assert finals == {"thermo-nuclear": "success", "ponytail-review": "success", "ux-laws": "success"}  # ux-laws out of scope
-    assert sum("state=pending" in c for c in statuses) == 2  # the two lanes in scope were marked as running
+    assert finals == {"tests": "success", "thermo-nuclear": "success", "ponytail-review": "success", "ux-laws": "success"}  # ux-laws out of scope
+    assert sum("state=pending" in c for c in statuses) == 3  # the tests and the two lanes in scope were marked as running
     comment = (root.parent / "gh-state" / "comment").read_text()
     assert "<summary>thermo-nuclear</summary>" in comment and "**PASS**" in comment
     assert not any(c.startswith(("pr checks", "run list", "run download")) for c in calls)  # nothing read from GitHub Actions
+
+
+def test_another_repos_own_tests_run_on_the_pushed_commit_and_a_failure_feeds_a_fix_round(foreign_app, tmp_path):
+    foreign, root, client = foreign_app
+    push_to_foreign(tmp_path, ".factory/test.sh", 'echo "1 failed: DUPLICATED-HELPER"\n[ "$(git rev-list --count HEAD)" -ge 4 ]\n')
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])  # seed, script and build: 3 commits fail, a fix passes
+    assert (run["status"], run["attempt"]) == ("completed", 1), run.get("error")
+    branch = f"factory/{run['run_id']}"
+    assert (root.parent / "agent-state" / "tested").read_text().split() == git(foreign, "rev-list", "--reverse", f"trunk..{branch}").split()
+    assert "1 failed: DUPLICATED-HELPER" in (root.parent / "agent-state" / "last-prompt").read_text()  # the builder saw the output
+    calls = (root.parent / "gh-state" / "calls.log").read_text()
+    assert "context=gate / tests -f state=failure" in calls and "context=gate / tests -f state=success" in calls
+
+
+def test_a_repo_without_a_test_script_is_blocked_and_the_builder_told_to_add_it(foreign_app, tmp_path):
+    _, root, client = foreign_app
+    remove_from_foreign(tmp_path, ".factory/test.sh")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "blocked" and "tests still failing" in run["blocking_reason"]
+    assert "This repo has no .factory/test.sh" in (root.parent / "agent-state" / "last-prompt").read_text()
+    assert not (root.parent / "agent-state" / "tested").exists()
+
+
+def test_a_sandbox_that_cannot_run_the_tests_ends_the_run_without_a_fix_round(foreign_app, monkeypatch):
+    _, root, client = foreign_app
+    monkeypatch.setenv("FAKE_TEST_EXIT", "125")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert (run["status"], run["attempt"]) == ("error", 0) and "tests could not run its review" in run["error"]
+    assert "context=gate / tests -f state=error" in (root.parent / "gh-state" / "calls.log").read_text()
+
+
+def test_a_test_script_that_hangs_is_stopped_and_blocks(foreign_app, tmp_path, monkeypatch):
+    _, root, client = foreign_app
+    monkeypatch.setattr(sys.modules["factory.intake.webhook_adapter"].repo_tests, "TIMEOUT", 1)
+    monkeypatch.setattr(sys.modules["factory.intake.webhook_adapter"], "MAX_RETRIES", 0)
+    push_to_foreign(tmp_path, ".factory/test.sh", "sleep 60\n")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "blocked" and "did not finish" in (root.parent / "gh-state" / "comment").read_text()
+    assert (root.parent / "docker-state" / "ps-filter").read_text().endswith(f"{run['run_id']}-tests")
+
+
+def test_a_secret_in_the_test_output_is_not_posted(foreign_app, tmp_path):
+    _, root, client = foreign_app
+    key = "sk-ant-api03-" + "".join(random.choices(string.ascii_letters + string.digits, k=93)) + "AA"
+    push_to_foreign(tmp_path, ".factory/test.sh", f"echo ANTHROPIC_API_KEY={key}\n")
+    assert wait_done(client, trigger(client, repo="acme/app").json()["run_id"])["status"] == "completed"
+    assert "withheld because gitleaks" in (root.parent / "gh-state" / "comment").read_text()
 
 
 def test_a_blocked_review_of_another_repo_feeds_a_fix_round(foreign_app, monkeypatch):
@@ -1260,7 +1321,7 @@ def test_a_request_inside_the_window_is_accepted(adapter, age):
     assert client.post("/trigger", content=BODY, headers=sign(BODY, int(time.time()) - age)).status_code == 202
 
 
-@pytest.mark.parametrize("age", [-301, 301])
+@pytest.mark.parametrize("age", [-303, 301])  # a future one ages into the window while the test runs, so it starts further out
 def test_a_stale_or_future_request_is_rejected_even_when_validly_signed(adapter, age):
     _, _, client = adapter
     response = client.post("/trigger", content=BODY, headers=sign(BODY, int(time.time()) - age))
@@ -1596,6 +1657,7 @@ def test_command_serves_the_dashboard_and_root_redirects_to_it(adapter):
     page = client.get("/command")
     assert (page.status_code, page.headers["content-type"].split(";")[0]) == (200, "text/html")
     assert "<title>Factory Command</title>" in page.text
+    assert "url(data:image/webp;base64,UklGR" in page.text and "sky/" not in page.text  # the tunnel serves no other path
     root = client.get("/", follow_redirects=False)
     assert (root.status_code, root.headers["location"]) == (307, "/command")
 
@@ -1676,6 +1738,32 @@ def test_command_data_carries_the_heartbeat_table(adapter):
     heartbeat = client.get("/command/data").json()["heartbeat"]
     assert heartbeat == dict(re.findall(r"\| \*\*(\w+)\*\* \| (.*?) \|", (root / "HEARTBEAT.md").read_text()))
     assert heartbeat["pipeline_status"] == "qa"
+
+
+def test_command_data_shows_the_live_runs_steps_and_what_it_changed(adapter):
+    module, _, client = adapter
+    assert client.get("/command/data").json()["feed"] is None
+    module._update("live0001", run_id="live0001", status="running", task="t", queued_at=2.0)
+    module._update("done0001", run_id="done0001", status="completed", task="t", queued_at=3.0)
+    edit = {"id": "b", "kind": "edit", "title": "Edit app.py", "path": "app.py", "added": 3, "removed": 1, "lines": ["+x"]}
+    entries = [{"time": 1.0, "id": "a", "kind": "read", "title": "Read app.py", "status": "completed"},
+               {**edit, "time": 2.0, "status": "pending"}, {**edit, "time": 5.0, "status": "completed"},
+               {**edit, "time": 6.0, "id": "c", "status": "completed", "added": 2, "removed": 0},
+               {**edit, "time": 7.0, "id": "d", "status": "failed"},
+               {**edit, "time": 8.0, "id": "e", "status": "completed", "path": ".git/factory/plan.md"}]
+    (module.LOG_DIR / "live0001.steps.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries) + '{"time": ')
+    feed = client.get("/command/data").json()["feed"]
+    assert feed["files"] == {"app.py": [5, 1]}
+    assert [(s["id"], s["status"], s["time"]) for s in feed["steps"]] == [
+        ("a", "completed", 1.0), ("b", "completed", 2.0), ("c", "completed", 6.0), ("d", "failed", 7.0), ("e", "completed", 8.0)]
+
+
+def test_the_agent_is_told_where_to_write_its_steps(adapter, monkeypatch):
+    module, _, _ = adapter
+    monkeypatch.setattr(module, "AGENT_CMD", ["sh", "-c", 'echo "$FACTORY_STEPS"'])
+    with open(module.LOG_DIR / "abc00001.log", "w") as log:
+        assert module._sandbox("abc00001", module.LOG_DIR, "p", 600, log) == 0
+    assert (module.LOG_DIR / "abc00001.log").read_text().strip() == str(module.LOG_DIR / "abc00001.steps.jsonl")
 
 
 def test_command_data_counts_rejections_by_reason(adapter):
