@@ -8,6 +8,7 @@ factory runs the lanes itself so that repo holds no Claude token. Stdlib only, s
 """
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
@@ -127,18 +128,16 @@ def gate(changed: list[str], run_lane: Callable[[Lane], Optional[str]], post: Ca
          earlier: Optional[Earlier] = None) -> tuple[dict[str, str], dict[str, str], list[str]]:
     """Run every lane for another repo's PR, except one that `earlier` settles. `run_lane` returns the lane's review, or
     None when it passed LANE_TIMEOUT; `post` sets its commit status. Every lane ends with a final status, even when its run raised, so a required check is
-    never left pending. Lanes run one at a time: the sandbox VM is sized for one agent. Returns each lane's result, its
-    review text, and the lanes whose reviewer did not finish (REVIEW_NOT_RUN, not a finding)."""
-    results, texts, not_run = {}, {}, []
-    for each in REPO_LANES:
+    never left pending. Lanes run at the same time, so `run_lane` and `post` must be safe to call from several threads.
+    Returns each lane's result, its review text, and the lanes whose reviewer did not finish (REVIEW_NOT_RUN, not a finding)."""
+    def review(each: Lane) -> tuple[Optional[str], Optional[str]]:
+        """The lane's result, None when its reviewer did not finish, and its text, None when it had nothing to review."""
         if not in_scope(each, changed):
-            results[each.check] = "pass"
             post(each, "success", "No file in this lane's scope changed")
-            continue
+            return "pass", None
         if earlier and earlier.settles(each):
-            results[each.check] = "pass"
             post(each, "success", "Passed before, and the fix changed no file in this lane's scope")
-            continue
+            return "pass", None
         post(each, "pending", "The factory is reviewing")
         try:
             text = run_lane(each)
@@ -148,11 +147,15 @@ def gate(changed: list[str], run_lane: Callable[[Lane], Optional[str]], post: Ca
             text = f"{REVIEW_NOT_RUN}: {each.check} could not run ({type(exc).__name__}). Rerun the run."
         result = None if text.startswith(REVIEW_NOT_RUN) else verdict(text)
         if result is None:
-            not_run.append(each.check)
             text = text if text.startswith(REVIEW_NOT_RUN) else f"{REVIEW_NOT_RUN}: {each.check} ended without a verdict. Rerun the run."
-        results[each.check], texts[each.check] = result or "fail", text
         post(each, {"pass": "success", "fail": "failure"}.get(result or "", "error"), text.splitlines()[0][:140] if result is None else f"The factory's review: {result}")
-    return results, texts, not_run
+        return result, text
+
+    with ThreadPoolExecutor(len(REPO_LANES)) as pool:
+        reviewed = dict(zip((lane.check for lane in REPO_LANES), pool.map(review, REPO_LANES)))
+    return ({check: result or "fail" for check, (result, _) in reviewed.items()},
+            {check: text for check, (_, text) in reviewed.items() if text is not None},
+            [check for check, (result, _) in reviewed.items() if result is None])
 
 
 def comment(reviews: dict[str, str]) -> str:

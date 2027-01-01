@@ -37,6 +37,7 @@ Scale up first when one node's measured resource (CPU, memory, I/O) is saturated
   - Whether that matters is unmeasured. The 315 s and 406 s build rounds are mostly the agent waiting on Claude's API.
   - No run log shows an out-of-memory kill (`Killed`, `OOM`, exit 137).
   - The binding resource is plan usage (092-throughput.md).
+  - Measured 2027-01-01 with another repo's four review lanes running together: about 650 MiB per reviewer, 2.0 GiB for all containers, and never less than 1.6 GiB available in the VM. A repo whose own tests need more than that would need a bigger VM.
 - If builds ever become CPU-bound, resizing Colima (`colima stop` then `colima start --cpu N --memory M`) is the cheap first lever. Measure first: `docker stats` on the sandbox during a build gives its utilization. The resize restarts the VM, so do it only when no run is in flight (054-rolling-deployments.md).
 - The adapter itself needs a fraction of one core (092-throughput.md).
 - Not applicable at today's load: bigger hosts, instance resizing and vertical autoscaling.

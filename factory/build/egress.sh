@@ -31,16 +31,20 @@ fi
 
 # Nothing from the subnet may leave it, except replies on open connections; the proxy leaves through the bridge.
 # DOCKER-USER sees only forwarded traffic, so the VM itself (its sshd reaches the Mac's home) needs an INPUT rule.
+# iptables-restore swaps both chains' rules in one step: review lanes start at the same time, and emptying a chain to
+# refill it would leave the sandboxes already running unguarded in between.
 colima ssh -- sudo sh -euc "
-iptables -N FACTORY-EGRESS 2>/dev/null || true
-iptables -F FACTORY-EGRESS
-iptables -A FACTORY-EGRESS -s $subnet -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-iptables -A FACTORY-EGRESS -s $subnet -d $subnet -j RETURN
-iptables -A FACTORY-EGRESS -s $subnet -j DROP
+iptables-restore --noflush <<RULES
+*filter
+:FACTORY-EGRESS - [0:0]
+:FACTORY-INPUT - [0:0]
+-A FACTORY-EGRESS -s $subnet -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A FACTORY-EGRESS -s $subnet -d $subnet -j RETURN
+-A FACTORY-EGRESS -s $subnet -j DROP
+-A FACTORY-INPUT -s $subnet -m conntrack --ctstate NEW -j DROP
+COMMIT
+RULES
 iptables -C DOCKER-USER -j FACTORY-EGRESS 2>/dev/null || iptables -I DOCKER-USER 1 -j FACTORY-EGRESS
-iptables -N FACTORY-INPUT 2>/dev/null || true
-iptables -F FACTORY-INPUT
-iptables -A FACTORY-INPUT -s $subnet -m conntrack --ctstate NEW -j DROP
 iptables -C INPUT -j FACTORY-INPUT 2>/dev/null || iptables -I INPUT 1 -j FACTORY-INPUT"
 
 # Prove it: no direct connection, no outside name, no connection to the VM, and the proxy answers for an allowed host.
