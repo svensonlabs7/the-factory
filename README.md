@@ -14,8 +14,7 @@ On the factory's machine, with the adapter running, `send.sh` shows the task, as
 factory/intake/send.sh "Add a health endpoint" --repo svensonlabs7/some-app   # no --repo: this repo
 ```
 
-Other senders, and any new app, use a signed JSON POST to `/trigger`
-([how to sign it](./factory/intake/README.md)).
+Other senders, and any new app, use a signed JSON POST to `/trigger` ([how to sign it](./factory/intake/README.md)).
 
 A change to this repo (no `repo` field):
 
