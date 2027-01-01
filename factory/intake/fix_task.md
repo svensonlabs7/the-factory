@@ -6,3 +6,4 @@ Earlier rounds are included below for context; if the latest round's finding con
 --- findings ---
 {findings}
 --- end findings ---
+Of the automated reviewers' findings, fix what a review blocked on and leave what it only lists as a comment.
