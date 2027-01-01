@@ -249,6 +249,7 @@ def adapter(tmp_path, monkeypatch):
     monkeypatch.setenv("FACTORY_WEBHOOK_SECRET", SECRET)
     monkeypatch.setenv("FACTORY_ROOT", str(root))
     monkeypatch.setenv("FACTORY_AGENT_CMD", str(tmp_path / "fake-agent.sh"))
+    monkeypatch.setenv("FACTORY_PREVIEW_CMD", f"sh {tmp_path / 'fake-preview.sh'}")
     monkeypatch.setenv("FACTORY_TEST_CMD", str(tmp_path / "fake-tests.sh"))
     monkeypatch.setenv("GH_BIN", str(tmp_path / "fake-gh.py"))
     monkeypatch.setenv("DOCKER_BIN", str(tmp_path / "fake-docker.py"))
@@ -1878,7 +1879,8 @@ def test_only_the_tunnel_hostnames_and_localhost_are_served(adapter, host, code)
 def test_every_tunnel_hostname_is_served(adapter):
     module, _, _ = adapter
     tunnel = (pathlib.Path(__file__).resolve().parents[1] / "infra/cloudflare-tunnel/config.yml").read_text()
-    assert set(re.findall(r"hostname: (\S+)", tunnel)) <= set(module.ALLOWED_HOSTS)
+    served = {rule["hostname"] for rule in yaml.safe_load(tunnel)["ingress"] if rule["service"].endswith(":7654")}
+    assert served and served <= set(module.ALLOWED_HOSTS)
 
 
 def test_a_transient_github_error_is_retried(adapter, monkeypatch):

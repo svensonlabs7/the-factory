@@ -10,6 +10,7 @@ Endpoints:
   GET  /health    — liveness check, the runs in flight and the commit loaded
   GET  /ready     — 200 when a run could ship right now, else 503 and the problems
   GET  /command   — the operations dashboard, fed by GET /command/data
+  /preview/:run_id — start and open a run's app (factory/intake/previews.py)
 """
 
 import fcntl
@@ -37,7 +38,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import auth, board, dashboard, readiness, repo_tests, reviews, sandbox
+from factory.intake import auth, board, dashboard, previews, readiness, repo_tests, reviews, sandbox
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -55,6 +56,8 @@ FACTORY_ROOT = Path(os.environ.get("FACTORY_ROOT", "/Users/labs/projects/the-fac
 AGENT_CMD = shlex.split(os.environ.get("FACTORY_AGENT_CMD", f"uv run -q --frozen --script {FACTORY_ROOT}/factory/build/run_agent.py"))
 # Runs another repo's own tests in a fresh container, with no agent or token. Called as: <command> <workdir> <script>.
 TEST_CMD = shlex.split(os.environ.get("FACTORY_TEST_CMD", f"{FACTORY_ROOT}/factory/build/run_tests.sh"))
+# Serves a PR's app from a sandbox, for a person to look at. Called as: <command> <workdir> <script> <port>.
+PREVIEW_CMD = shlex.split(os.environ.get("FACTORY_PREVIEW_CMD", f"{FACTORY_ROOT}/factory/build/preview.sh"))
 AGENT_TIMEOUT = 1800  # 30-minute cap on a build round; the only hard deadline (the agent's own limit is an idle timeout)
 # Repos a trigger may name besides this one: FACTORY_REPOS in .env, comma separated "owner/name". Anything else is a 403.
 ALLOWED_REPOS = {r.strip().lower() for r in os.environ.get("FACTORY_REPOS", "").split(",") if r.strip()}
@@ -328,6 +331,8 @@ def _pr_body(run: dict) -> str:
     if run.get("closes"):
         body += f"\n\nCloses #{run['closes']}"
     body += board.pr_line(run)
+    if run.get("preview"):
+        body += f"\n\n[Preview the app]({previews.PAGE_URL.format(run_id=run['run_id'])}) (operator login)"
     if run.get("scans"):
         body += "\n\nRead before the sandbox started: " + ", ".join(f"{name.replace('_', ' ')} {verdict}" for name, verdict in run["scans"].items())
     for name in ("task", *NOTES):
@@ -341,7 +346,7 @@ def _publish_notes(run_id: str, workdir: Path) -> None:
     """Keep what the builder wrote in the run record (a note that was dropped is cleared, so the description never
     shows an older round's) and, once the PR exists, put it in the description before the push, so the gate's run
     for the new head sees it. Round 0's description is written by _run_agent when it opens the PR."""
-    _update(run_id, **{name: _read_note(workdir, f"{name}.md") for name in NOTES})
+    _update(run_id, preview=bool(_plain_file(workdir, previews.SCRIPT)), **{name: _read_note(workdir, f"{name}.md") for name in NOTES})
     # A floorplan map the builder drew (onboarding draws one) stays on this machine; floorplan keeps it out of git.
     if map_file := _plain_file(workdir, "floorplan/index.html"):
         shutil.copy(map_file, LOG_DIR / f"{run_id}.map.html")
@@ -504,6 +509,18 @@ def _checkout(name: str, branch: str, base: str, target: Target):
         yield workdir
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+@contextmanager
+def _preview_checkout(run: dict):
+    """A run's branch as it is on GitHub now."""
+    name = f"{run['run_id']}-preview"
+    shutil.rmtree(RUNS_DIR / name, ignore_errors=True)  # left by an adapter that was restarted during a preview
+    with _checkout(name, "preview", run["branch"], _target(run.get("repo"))) as workdir:
+        yield workdir
+
+
+PREVIEWS = previews.Previews(PREVIEW_CMD, DOCKER_BIN, LOG_DIR / "preview.log", lambda: _capacity(_runs())[0] > 0, _preview_checkout)
 
 
 def _push(branch: str, workdir: Path, since: str, target: Target) -> str:
@@ -745,6 +762,7 @@ def _run_agent(run_id: str, branch: str) -> None:
         # Fail before the build spends plan usage on work that could not be pushed or turned into a PR.
         if problems := _problems(None if run.get("new") else repo or _home_repo()):  # a new app's repo may not exist yet
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
+        PREVIEWS.stop()
         if run.get("new"):
             _run(*CREATE_CMD, run["repo"], NEW_REPO_VISIBILITY)  # create, or finish a creation that stopped part-way
         target = _target(repo)
@@ -954,6 +972,9 @@ def command_data():
             "pending": pending, "runs_24h": today,
         },
     }
+
+
+app.include_router(previews.routes(PREVIEWS, lambda run_id: _load(run_id) if _meta(run_id).exists() else None))
 
 
 def _recover() -> None:

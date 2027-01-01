@@ -13,7 +13,7 @@ SDK masks `acp_env` when it sends it to the server. The Docker VM mounts only th
 so run directories live under it. SDK and image versions must match: 1.54.0, set at the top of `run_agent.py`.
 
 `run_tests.sh` runs another repo's own tests in the same image and network, with no agent and no token (`../qa/README.md`,
-"Gating another repo").
+"Gating another repo"). `preview.sh` serves a PR's app the same way, for the operator to open (`../intake/README.md`, "Previews").
 
 ## Live steps
 
