@@ -35,7 +35,7 @@ class SandboxWorkspace(DockerWorkspace):
     health check and API calls, which go to 127.0.0.1:host_port on this Mac, would never connect. Before the first
     health check, tunnel that port through the Colima VM, which can reach the container's address on the sandbox
     network. The tunnel only carries connections in: the container gains no way out. It relies on _wait_for_health and
-    _container_id in the pinned SDK (1.73.1), so check them when that version changes."""
+    _container_id in the pinned SDK (1.73.1), so check them, with a real run, when that version changes."""
 
     def _wait_for_health(self, *, timeout: float) -> None:
         ip = subprocess.run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self._container_id],
