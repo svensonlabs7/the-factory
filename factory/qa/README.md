@@ -48,6 +48,11 @@ sandbox that could not start is `error`, never a finding. Onboarding and new app
 before it existed gets it in the first fix round of its next build. The PR's own copy runs, so a PR can fix it, and the
 review says so when a PR changes it: check then that it still runs every test.
 
+When the script passes, the same lane reads what its build left behind and blocks a web app that ships JavaScript source
+maps holding its original source (`source_maps` in `factory/intake/repo_tests.py`). It looks only in folders served to
+browsers: any below the repo's root with an `index.html`, and the ones Next.js, Nuxt, SvelteKit and React Router serve. It
+does not see maps inlined in a `.js` file, maps over 50 MB, or a build that `.factory/test.sh` does not leave in the clone.
+
 Then it runs each lane in scope in the sandbox (the builder's image, internal network and
 egress proxy) on a clone of the repo's default branch, with the PR as the ref `pr-head` and this repo's gate skills
 copied over any of the repo's own, as `qa-gate.yml` does here. Thermo-nuclear gets the routed systems checks and the
