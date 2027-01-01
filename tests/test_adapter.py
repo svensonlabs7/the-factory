@@ -1781,7 +1781,7 @@ def test_command_data_counts_rejections_by_reason(adapter):
 
 
 def read_actions(module, run_id):
-    return module._read_jsonl(module._actions_log(run_id))
+    return module.files.read_jsonl(module._actions_log(run_id))
 
 
 def test_actions_log_records_the_run_lifecycle(adapter):

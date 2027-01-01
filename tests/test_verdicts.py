@@ -1,5 +1,7 @@
 """Approving a preview or sending it back (factory/intake/verdicts.py), through the adapter's own routes."""
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -129,3 +131,23 @@ def test_a_pr_closed_on_github_takes_no_answer(merging, preview, monkeypatch):  
     module.dashboard._pr_cache.clear()
     assert client.get(f"/preview/{run_id}/state").json()["stage"] == "closed"
     assert reject(client, run_id).status_code == 409
+
+
+def test_every_send_back_counts_against_the_daily_limit(preview, monkeypatch):  # noqa: F811
+    module, client, run_id = preview
+    assert reject(client, run_id).status_code == 204
+    wait_done(client, run_id)
+    assert client.get("/command/data").json()["limits"]["runs_24h"] == 2
+    monkeypatch.setattr(module, "MAX_RUNS_PER_DAY", 2)
+    assert reject(client, run_id).status_code == 429
+    assert client.get(f"/status/{run_id}").json()["status"] == "completed"
+
+
+def test_a_send_back_and_a_trigger_cannot_both_take_the_last_place(preview, monkeypatch):  # noqa: F811
+    module, client, run_id = preview
+    monkeypatch.setattr(module, "MAX_RUNS_PER_DAY", 2)
+    counted = module._runs
+    monkeypatch.setattr(module, "_runs", lambda: (counted(), time.sleep(0.3))[0])  # both would have counted before either wrote
+    with ThreadPoolExecutor(2) as pool:
+        codes = [job.result().status_code for job in (pool.submit(reject, client, run_id), pool.submit(trigger, client, repo="acme/app"))]
+    assert codes in ([204, 429], [429, 202])

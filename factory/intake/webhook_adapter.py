@@ -38,7 +38,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import auth, board, dashboard, pr_body, previews, readiness, repo_tests, reviews, sandbox, verdicts
+from factory.intake import auth, board, dashboard, files, pr_body, previews, readiness, repo_tests, reviews, sandbox, verdicts
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -60,8 +60,12 @@ TEST_CMD = shlex.split(os.environ.get("FACTORY_TEST_CMD", f"{FACTORY_ROOT}/facto
 PREVIEW_CMD = shlex.split(os.environ.get("FACTORY_PREVIEW_CMD", f"{FACTORY_ROOT}/factory/build/preview.sh"))
 AGENT_TIMEOUT = 1800  # 30-minute cap on a build round; the only hard deadline (the agent's own limit is an idle timeout)
 # Repos a trigger may name besides this one: FACTORY_REPOS in .env, comma separated "owner/name". Anything else is a 403.
-ALLOWED_REPOS, MERGE_REPOS = ({r.strip().lower() for r in os.environ.get(name, "").split(",") if r.strip()} for name in (
-    "FACTORY_REPOS", "FACTORY_MERGE_REPOS"))  # the second is where approving a preview merges its PR; never this repo
+def _repos(name: str) -> set[str]:
+    return {r.strip().lower() for r in os.environ.get(name, "").split(",") if r.strip()}
+
+
+ALLOWED_REPOS = _repos("FACTORY_REPOS")
+MERGE_REPOS = _repos("FACTORY_MERGE_REPOS")  # where approving a preview merges its PR; never this repo
 REPO_URL = os.environ.get("FACTORY_REPO_URL", "https://github.com/{repo}.git")
 # Read a clone before the sandbox runs anything in it: repo_scan.py on every round, and agent_check.py (one model pass)
 # when a repo is onboarded. The commands are overridable only because the tests' FACTORY_ROOT is a temporary clone
@@ -93,7 +97,6 @@ COMMAND_TIMEOUT = 300  # seconds for any single git or gh call, so a hang cannot
 READY_TIMEOUT = 10  # seconds for each readiness probe
 MIN_FREE_DISK = 5 * 2**30  # bytes free a run needs for its clone and build
 NOTES_DIR = ".git/factory"  # the builder's plan.md and guide.md; inside .git, so `git add -A` never commits them
-NOTES = pr_body.NOTES
 NOTE_LIMIT = 20000  # characters kept of each note
 FINDINGS_LIMIT = 12000  # caps one round's own review text (tail) and the combined rendered history (prefix, oldest rounds first)
 LOG_TAIL = 4000  # characters of a failed run's log kept as findings
@@ -142,31 +145,9 @@ def _load(run_id: str) -> dict:
     return json.loads(_meta(run_id).read_text())
 
 
-def _write_atomic(path: Path, text: str) -> None:
-    """Write via a temp file and rename, so a concurrent reader never sees a half-written file."""
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(text)
-    tmp.replace(path)
-
-
-def _read_jsonl(path: Path) -> list[dict]:
-    entries = []
-    for line in path.read_text().splitlines() if path.exists() else []:
-        try:
-            entries.append(json.loads(line))
-        except ValueError:  # a line still being appended
-            pass
-    return entries
-
-
-def _append_jsonl(path: Path, entry: dict) -> None:
-    with path.open("a") as f:
-        f.write(json.dumps(entry) + "\n")
-
-
 def _update(run_id: str, /, **fields) -> None:
     run = {**(_load(run_id) if _meta(run_id).exists() else {}), **fields}
-    _write_atomic(_meta(run_id), json.dumps(run, indent=2))
+    files.write_atomic(_meta(run_id), json.dumps(run, indent=2))
 
 
 def _actions_log(run_id: str) -> Path:
@@ -180,14 +161,14 @@ def _steps_log(run_id: str) -> Path:
 def _log_action(run_id: str, event: str, **detail) -> None:
     """Append one JSON line to the run's action log. Never raises: a logging failure must never break a run."""
     try:
-        _append_jsonl(_actions_log(run_id), {"time": time.time(), "event": event, **detail})
+        files.append_jsonl(_actions_log(run_id), {"time": time.time(), "event": event, **detail})
     except Exception:
         log.exception("Failed to log action %s for run %s", event, run_id)
 
 
 def _actions_summary(run_id: str) -> dict:
     """The count of each event logged for a run, and the name of the last one."""
-    events = [event for entry in _read_jsonl(_actions_log(run_id)) if (event := entry.get("event"))]
+    events = [event for entry in files.read_jsonl(_actions_log(run_id)) if (event := entry.get("event"))]
     return {"counts": dict(Counter(events)), "last": events[-1] if events else None}
 
 
@@ -248,18 +229,23 @@ def _runs() -> list[dict]:
 
 
 def _capacity(runs: list[dict]) -> tuple[int, int]:
-    """Runs in flight, and runs queued in the last 24 hours: what /trigger enforces and /command/data shows."""
+    """Runs in flight, and passes queued in the last 24 hours: what _admit enforces and /command/data shows."""
     pending = sum(run.get("status") in IN_FLIGHT for run in runs)
-    today = sum(run.get("queued_at", 0) > time.time() - 86400 for run in runs)
+    today = sum(at > time.time() - 86400 for run in runs for at in run.get("passes") or [run.get("queued_at", 0)])
     return pending, today
 
 
-def _check_capacity() -> None:
-    """Refuse a new run when too many are in flight or too many arrived today. Run from the event loop with no
-    await before the new run is written, so two requests cannot both see room for one."""
-    pending, today = _capacity(_runs())
-    if pending >= MAX_PENDING or today >= MAX_RUNS_PER_DAY:
-        raise HTTPException(status_code=429, detail="Too many runs")
+_ADMITTING = threading.Lock()  # held from the count to the write, so two requests cannot both see room for one
+
+
+def _admit(run_id: str, /, **fields) -> None:
+    """Queue a new run, or another pass of one, unless too many are in flight or too many were queued today."""
+    with _ADMITTING:
+        pending, today = _capacity(_runs())
+        if pending >= MAX_PENDING or today >= MAX_RUNS_PER_DAY:
+            raise HTTPException(status_code=429, detail="Too many runs")
+        now, passes = time.time(), _load(run_id).get("passes", []) if _meta(run_id).exists() else []
+        _update(run_id, status="queued", queued_at=now, passes=[*passes, now], **fields)
 
 
 # ---------------------------------------------------------------------------
@@ -306,7 +292,7 @@ def _without_secrets(text: str) -> str:
 
 def _restore_notes(workdir: Path, run: dict) -> None:
     """A fix round's fresh clone starts from the notes the last round left, so the builder updates them."""
-    for name in NOTES:
+    for name in pr_body.NOTES:
         if run.get(name):
             (workdir / NOTES_DIR).mkdir(parents=True, exist_ok=True)
             (workdir / NOTES_DIR / f"{name}.md").write_text(run[name])
@@ -316,7 +302,7 @@ def _publish_notes(run_id: str, workdir: Path) -> None:
     """Keep what the builder wrote in the run record (a note that was dropped is cleared, so the description never
     shows an older round's) and, once the PR exists, put it in the description before the push, so the gate's run
     for the new head sees it. Round 0's description is written by _run_agent when it opens the PR."""
-    _update(run_id, preview=bool(_plain_file(workdir, previews.SCRIPT)), **{name: _read_note(workdir, f"{name}.md") for name in NOTES})
+    _update(run_id, preview=bool(_plain_file(workdir, previews.SCRIPT)), **{name: _read_note(workdir, f"{name}.md") for name in pr_body.NOTES})
     # A floorplan map the builder drew (onboarding draws one) stays on this machine; floorplan keeps it out of git.
     if map_file := _plain_file(workdir, "floorplan/index.html"):
         shutil.copy(map_file, LOG_DIR / f"{run_id}.map.html")
@@ -738,21 +724,19 @@ def _run_agent(run_id: str, branch: str) -> None:
         target = _target(repo)
         work = _work(target, request, new=bool(run.get("new")))
         task = work.task  # what this run builds; for an onboarding run, the request is sent again once its PR merges
-        findings_history = []
-        sent_back = run.get("sent_back")  # what the requester wants changed, when this is not the run's first pass
-        first = run["attempt"] + 1 if sent_back else 0  # rounds keep counting, and each pass gets its own fix rounds
-        limit = first + work.fix_rounds
-        _update(run_id, task=task, request=request, onboarding=work.onboarding, fix_rounds=limit)
-        if sent_back:
-            pr_url = run["pr_url"]
+        findings_history, first = [], 0
+        prompt, since = _build_prompt(task, branch, run_id), f"origin/{target.base}"
+        if sent_back := run.get("sent_back"):  # another pass: rounds keep counting, and it gets its own fix rounds
+            first, since = run["attempt"] + 1, f"origin/{branch}"
             _run("git", "fetch", "--quiet", "origin", branch, cwd=target.hub, retry=True)
             findings_history.append({"round": first, "findings": f"#### requester\n{sent_back}"})
-            head = _build_round(run_id, first, _fix_prompt(task, findings_history, branch, run_id), branch, f"origin/{branch}", target, work.scans)
-        else:
-            head = _build_round(run_id, 0, _build_prompt(task, branch, run_id), branch, f"origin/{target.base}", target, work.scans)
-            body = pr_body.text(_load(run_id))
+            prompt = _fix_prompt(task, findings_history, branch, run_id)
+        limit = first + work.fix_rounds
+        _update(run_id, task=task, request=request, onboarding=work.onboarding, fix_rounds=limit)
+        head = _build_round(run_id, first, prompt, branch, since, target, work.scans)
+        if not (pr_url := run.get("pr_url")):
             title = (pr_body.first_line(task) or branch)[:72]
-            pr_url = _run(GH_BIN, "pr", "create", *target.gh, "--head", branch, "--base", target.base, "--title", title, "--body", body)
+            pr_url = _run(GH_BIN, "pr", "create", *target.gh, "--head", branch, "--base", target.base, "--title", title, "--body", pr_body.text(_load(run_id)))
             _update(run_id, pr_url=pr_url)
             _log_action(run_id, "pr_opened", url=pr_url)
             board.tell(GH_BIN, run, f"PR open: {pr_url}")
@@ -794,7 +778,7 @@ def _set_heartbeat(**fields: str) -> None:
                 text, count = re.subn(rf"(\| \*\*{name}\*\* \| ).*?( \|)", lambda m: f"{m[1]}{value}{m[2]}", text, count=1)
                 if not count:
                     log.warning("HEARTBEAT.md has no %s row", name)
-            _write_atomic(HEARTBEAT_FILE, text)
+            files.write_atomic(HEARTBEAT_FILE, text)
     except Exception:
         log.exception("Failed to update HEARTBEAT.md")
 
@@ -820,7 +804,7 @@ def _log_rejection(request: Request, reason: str, counts: bool) -> None:
     try:
         path = LOG_DIR / "rejected.jsonl"
         if not path.exists() or path.stat().st_size < REJECTION_LOG_MAX:
-            _append_jsonl(path, entry)
+            files.append_jsonl(path, entry)
         if counts:
             _recent_rejections.append(now)
         while _recent_rejections and _recent_rejections[0] <= now - REJECTION_WINDOW:
@@ -851,7 +835,6 @@ async def trigger(request: Request):
 
     try:
         auth.authenticate(body, request.headers, WEBHOOK_SECRETS, REPLAY_DIR)
-        _check_capacity()
         try:
             payload = TriggerPayload(**json.loads(body))
         except Exception as exc:
@@ -865,14 +848,14 @@ async def trigger(request: Request):
             raise HTTPException(status_code=403, detail="no board configured")
         if payload.closes and repo:
             raise HTTPException(status_code=422, detail="closes names an issue in this repo, so it cannot go with another repo")
+        run_id = str(uuid.uuid4())[:8]
+        branch = payload.branch or f"factory/{run_id}"
+        _admit(run_id, run_id=run_id, branch=branch, task=payload.task, repo=repo, new=payload.new, issue=payload.issue, closes=payload.closes)
     except HTTPException as exc:
         # A 422's detail echoes the rejected input, so it is logged as a fixed string.
         _log_rejection(request, "Invalid payload" if exc.status_code == 422 else exc.detail, exc.status_code != 429)
         raise
 
-    run_id = str(uuid.uuid4())[:8]
-    branch = payload.branch or f"factory/{run_id}"
-    _update(run_id, run_id=run_id, status="queued", branch=branch, task=payload.task, queued_at=time.time(), repo=repo, new=payload.new, issue=payload.issue, closes=payload.closes)
     _log_action(run_id, "queued")
 
     log.info("Queued run %s: branch=%s", run_id, branch)
@@ -943,9 +926,9 @@ def command_data():
     return {
         "now": time.time(),
         "runs": dashboard.run_rows(runs, functools.partial(_run, GH_BIN)),
-        "feed": dashboard.feed(_read_jsonl(_steps_log(shown))) if shown else None,
+        "feed": dashboard.feed(files.read_jsonl(_steps_log(shown))) if shown else None,
         "heartbeat": _heartbeat_fields(),
-        "rejections": dashboard.rejection_counts(_read_jsonl(LOG_DIR / "rejected.jsonl")),
+        "rejections": dashboard.rejection_counts(files.read_jsonl(LOG_DIR / "rejected.jsonl")),
         "limits": {
             "max_pending": MAX_PENDING, "max_runs_per_day": MAX_RUNS_PER_DAY, "max_retries": MAX_RETRIES,
             "pending": pending, "runs_24h": today,
@@ -955,9 +938,8 @@ def command_data():
 
 def _send_back(run: dict, comment: str) -> None:
     """Queue another pass on the run's own PR. The comment joins the request, so the reviewers judge the PR against it too."""
-    _check_capacity()
     run_id, request = run["run_id"], f"{run.get('request') or run['task']}\n\nAfter trying it, the requester asked for this change:\n{comment}"
-    _update(run_id, status="queued", queued_at=time.time(), request=request, sent_back=comment, blocking_reason=None, error=None)
+    _admit(run_id, request=request, sent_back=comment, blocking_reason=None, error=None)
     _log_action(run_id, "sent_back")
     RUN_EXECUTOR.submit(_run_agent, run_id, run["branch"])
 

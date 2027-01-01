@@ -163,7 +163,8 @@ Its PRs are reviewed by the factory itself, with no token in that repo (`factory
 repo"). Run `factory/qa/protect.sh owner/name` once so the statuses it posts are required.
 
 A run that onboards a repo or builds a new app gets four fix rounds instead of two (`NEW_WORK_FIX_ROUNDS`), because the
-reviewers see all of its content for the first time; the run record keeps its own `fix_rounds` for the dashboard.
+reviewers see all of its content for the first time; the run record keeps its own `fix_rounds`, the number of its
+last allowed round, for the dashboard. Sending a preview back adds a round for the change and a fresh set after it.
 
 ## Building for a sprint board issue
 
