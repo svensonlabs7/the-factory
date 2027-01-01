@@ -154,6 +154,11 @@ def _actions_log(run_id: str) -> Path:
     return LOG_DIR / f"{run_id}.actions.jsonl"
 
 
+def _lane_log(run_id: str, lane: reviews.Lane) -> Path:
+    """Each lane's own log: lanes run at the same time, and what one writes must not be read as another's output."""
+    return LOG_DIR / f"{run_id}.{lane.check}.log"
+
+
 def _steps_log(run_id: str) -> Path:
     return LOG_DIR / f"{run_id}.steps.jsonl"
 
@@ -575,7 +580,7 @@ def _sandbox(run_id: str, workdir: Path, prompt: str, timeout: int, log, model: 
 
 def _run_tests(run_id: str, target: Target, branch: str, head: str, changed: list[str]) -> str:
     """The `tests` lane: the repo's own tests on a fresh clone of the PR, so a pass is not the builder's word."""
-    log_path = LOG_DIR / f"{run_id}.log"
+    log_path = _lane_log(run_id, reviews.TESTS)
     with _checkout(f"{run_id}-tests", "review/tests", branch, target) as workdir, open(log_path, "a") as lf:
         _run("git", "reset", "--quiet", "--hard", head, cwd=workdir)  # the commit the status is posted on
         if not _plain_file(workdir, repo_tests.SCRIPT):
@@ -604,17 +609,16 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
     def run_lane(lane: reviews.Lane) -> Optional[str]:
         if lane is reviews.TESTS:
             return _run_tests(run_id, target, branch, head, changed)
-        with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target) as workdir, \
-                open(LOG_DIR / f"{run_id}.log", "a") as lf:
+        log_path = _lane_log(run_id, lane)
+        with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target) as workdir, open(log_path, "a") as lf:
             _run("git", "fetch", "--quiet", "origin", f"{branch}:pr-head", cwd=workdir, retry=True)
             _seed_skills(workdir, replace=reviews.SKILLS)
             lf.write(f"===== review {lane.check} =====\n")
             lf.flush()
             prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, task=task, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}", faults_only=faults_only, earlier=earlier)
-            log_path = LOG_DIR / f"{run_id}.log"
             start = _log_size(log_path)
             code = _sandbox(run_id, workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)
-            if code and _pause_for_usage_limit(_log_since(log_path, start)):
+            if code and _pause_for_usage_limit(_log_since(log_path, start), then="qa"):
                 code = _sandbox(run_id, workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)  # once, after the reset
             if code is None:
                 _log_action(run_id, "review_timed_out", lane=lane.check)
@@ -683,16 +687,15 @@ def _log_since(path: Path, start: int) -> str:
     return path.read_bytes()[start:].decode(errors="replace")[-LOG_TAIL:]
 
 
-def _pause_for_usage_limit(log_tail: str) -> bool:
+def _pause_for_usage_limit(log_tail: str, then: str) -> bool:
     """If `log_tail` shows the agent hit its Claude plan's usage limit, wait until it resets and return True; the
     caller then retries once, and that retry does not consume a fix round. HEARTBEAT says "paused" meanwhile, then
-    gets back the status it had."""
+    `then`. Not the status read before the pause: with several lanes paused, that is another lane's "paused"."""
     paused = usage_limit_wait(log_tail)
     if paused:
-        before = _heartbeat_fields().get("pipeline_status", "running")
         _set_heartbeat(pipeline_status=f"paused: usage limit, resumes {paused[1]} UTC")
         _SLEEP(paused[0])
-        _set_heartbeat(pipeline_status=before)
+        _set_heartbeat(pipeline_status=then)
     return bool(paused)
 
 
@@ -702,7 +705,7 @@ def _build_round(run_id: str, attempt: int, prompt: str, branch: str, since: str
     try:
         return _build(run_id, attempt, prompt, branch, since, target, scans)
     except AgentFailed as exc:
-        if not _pause_for_usage_limit(exc.output):
+        if not _pause_for_usage_limit(exc.output, then="running"):
             raise
         return _build(run_id, attempt, prompt, branch, since, target, scans)
 

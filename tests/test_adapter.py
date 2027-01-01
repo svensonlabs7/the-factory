@@ -47,7 +47,8 @@ cd "$1" || exit 1
 # A review lane for another repo (roadmap item 2c): FAKE_REVIEWS names the lane that blocks in each round, counted
 # by the PR's commits on top of the base, like FAKE_CHECKS; FAKE_NO_VERDICT leaves the verdict out.
 case "$2" in *"Write your whole review to"*)
-    if [ -n "$FAKE_REVIEW_LIMIT" ]; then
+    case "$FAKE_REVIEW_LIMIT$2" in "$FAKE_REVIEW_LIMIT"/thermo-nuclear*) limited=$FAKE_REVIEW_LIMIT ;; esac  # one lane, since they run together
+    if [ -n "$limited" ]; then
         printf x >> "$FAKE_AGENT_STATE/review-limit-calls"
         [ "$(wc -c < "$FAKE_AGENT_STATE/review-limit-calls")" -le 1 ] && { printf '%s\n' "$FAKE_REVIEW_LIMIT"; exit 1; }
     fi
@@ -874,7 +875,7 @@ def test_after_a_fix_each_lane_reviews_only_the_fix(foreign_app, monkeypatch):
     prompts = (root.parent / "agent-state" / "review-prompts").read_text().split("\0")[:-1]
     assert len(prompts) == 4 and all(reviews.FAULTS in prompt for prompt in prompts)
     assert not any("Your last review" in prompt for prompt in prompts[:2])
-    thermo, ponytail = prompts[2:]
+    ponytail, thermo = sorted(prompts[2:])  # the lanes run together, so either may have started first
     assert all(f"git diff {first} pr-head" in prompt for prompt in (thermo, ponytail))
     assert thermo.endswith("**BLOCK**") and ponytail.endswith("**PASS**")
     assert run["reviewed"]["head"] == second and run["reviewed"]["results"]["thermo-nuclear"] == "pass"
@@ -910,6 +911,28 @@ def test_an_onboarding_gets_four_fix_rounds_and_an_ordinary_run_in_the_same_repo
     remove_from_foreign(tmp_path, ".factory/env.md")
     onboarding = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
     assert (onboarding["status"], onboarding["attempt"], onboarding["fix_rounds"]) == ("completed", 4, 4)
+
+
+def test_lanes_run_at_the_same_time_and_report_in_a_fixed_order():
+    together = threading.Barrier(len(reviews.REPO_LANES), timeout=10)  # breaks unless every lane is running at once
+
+    def run_lane(lane):
+        together.wait()
+        time.sleep(0.1 if lane is reviews.TESTS else 0)  # the first lane finishes last
+        return None if lane.check == "ux-laws" else "**PASS**"
+
+    results, texts, not_run = reviews.gate(["index.html"], run_lane, lambda *_: None)
+    checks = [lane.check for lane in reviews.REPO_LANES]
+    assert list(results) == list(texts) == checks
+    assert results == {"tests": "pass", "thermo-nuclear": "pass", "ponytail-review": "pass", "ux-laws": "fail"} and not_run == ["ux-laws"]
+
+
+def test_a_pause_that_starts_during_another_lanes_pause_does_not_leave_the_heartbeat_paused(adapter, monkeypatch):
+    module, root, _ = adapter
+    monkeypatch.setattr(module, "_SLEEP", lambda _: None)
+    module._set_heartbeat(pipeline_status="paused: usage limit, resumes 05:00 UTC")
+    assert module._pause_for_usage_limit(USAGE_LIMIT_MESSAGE, then="qa")
+    assert "pipeline_status** | qa |" in (root / "HEARTBEAT.md").read_text()
 
 
 def test_a_reviewer_that_gives_no_verdict_ends_the_run_asking_for_a_rerun(foreign_app, monkeypatch):
