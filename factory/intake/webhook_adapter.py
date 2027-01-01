@@ -154,11 +154,6 @@ def _actions_log(run_id: str) -> Path:
     return LOG_DIR / f"{run_id}.actions.jsonl"
 
 
-def _lane_log(run_id: str, lane: reviews.Lane) -> Path:
-    """Each lane's own log: lanes run at the same time, and what one writes must not be read as another's output."""
-    return LOG_DIR / f"{run_id}.{lane.check}.log"
-
-
 def _steps_log(run_id: str) -> Path:
     return LOG_DIR / f"{run_id}.steps.jsonl"
 
@@ -578,9 +573,8 @@ def _sandbox(run_id: str, workdir: Path, prompt: str, timeout: int, log, model: 
                        env={**os.environ, "FACTORY_STEPS": str(_steps_log(run_id))})
 
 
-def _run_tests(run_id: str, target: Target, branch: str, head: str, changed: list[str]) -> str:
+def _run_tests(run_id: str, target: Target, branch: str, head: str, changed: list[str], log_path: Path) -> str:
     """The `tests` lane: the repo's own tests on a fresh clone of the PR, so a pass is not the builder's word."""
-    log_path = _lane_log(run_id, reviews.TESTS)
     with _checkout(f"{run_id}-tests", "review/tests", branch, target) as workdir, open(log_path, "a") as lf:
         _run("git", "reset", "--quiet", "--hard", head, cwd=workdir)  # the commit the status is posted on
         if not _plain_file(workdir, repo_tests.SCRIPT):
@@ -608,9 +602,9 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
     earlier = reviews.earlier(run.get("reviewed"), head, functools.partial(_run, "git", cwd=target.hub)) if faults_only else None
 
     def run_lane(lane: reviews.Lane) -> Optional[str]:
+        log_path = LOG_DIR / f"{run_id}.{lane.check}.log"  # its own file: lanes run together, and each reads back what it wrote
         if lane is reviews.TESTS:
-            return _run_tests(run_id, target, branch, head, changed)
-        log_path = _lane_log(run_id, lane)
+            return _run_tests(run_id, target, branch, head, changed, log_path)
         with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target) as workdir, open(log_path, "a") as lf:
             _run("git", "fetch", "--quiet", "origin", f"{branch}:pr-head", cwd=workdir, retry=True)
             _seed_skills(workdir, replace=reviews.SKILLS)
