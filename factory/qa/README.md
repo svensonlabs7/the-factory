@@ -53,7 +53,16 @@ egress proxy) on a clone of the repo's default branch, with the PR as the ref `p
 copied over any of the repo's own, as `qa-gate.yml` does here. Thermo-nuclear gets the routed systems checks and the
 builder's plan. Each lane writes its review to the notes, ending PASS or BLOCK, and the adapter posts the commit status
 `gate / <lane>` (pending, then success, failure, or error when the reviewer gave no verdict) and one PR comment with
-every review, after gitleaks. To make the statuses required, once per repo:
+every review, after gitleaks.
+
+Most of these PRs are small apps, so the bar is lighter than this repo's own. A lane blocks only for a fault someone would
+hit: wrong or broken behavior, a security hole, lost data, or a missing part of the request. Style, structure and docs are
+comments on the PR. After a fix, a lane reads only what changed since its last review, and a lane that passed is not run
+again when the fix touches nothing in its scope. The tests run every time. A PR whose code touches logins, payments, secrets
+or stored data (`SENSITIVE` in `reviews.py`, matched on file names and changed lines) gets each skill's full bar and a full
+review every round.
+
+To make the statuses required, once per repo:
 
 ```bash
 factory/qa/protect.sh owner/name     # requires gate / <lane> on its default branch, for admins too

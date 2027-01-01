@@ -641,8 +641,9 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
     changed = _run("git", "diff", "--name-only", f"origin/{target.base}...{head}", cwd=target.hub).splitlines()
     systems = _run("python3", str(Path(__file__).resolve().parents[2] / "factory/qa/route.py"), f"origin/{target.base}...{head}", cwd=target.hub)
     run = _load(run_id)
-    plan = run.get("plan") or ""
-    task = run.get("task") or ""
+    plan, task = run.get("plan") or "", run.get("task") or ""
+    faults_only = not reviews.sensitive(_run("git", "diff", f"origin/{target.base}...{head}", cwd=target.hub))
+    earlier = reviews.earlier(run.get("reviewed"), head, functools.partial(_run, "git", cwd=target.hub)) if faults_only else None
 
     def run_lane(lane: reviews.Lane) -> Optional[str]:
         if lane is reviews.TESTS:
@@ -653,7 +654,7 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
             _seed_skills(workdir, replace=reviews.SKILLS)
             lf.write(f"===== review {lane.check} =====\n")
             lf.flush()
-            prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, task=task, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}")
+            prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, task=task, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}", faults_only=faults_only, earlier=earlier)
             log_path = LOG_DIR / f"{run_id}.log"
             start = _log_size(log_path)
             code = _sandbox(run_id, workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)
@@ -668,7 +669,8 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
         _run(GH_BIN, "api", "-X", "POST", f"repos/{target.repo}/statuses/{head}", "-f", f"context=gate / {lane.check}",
              "-f", f"state={state}", "-f", f"description={description}", retry=True)
 
-    results, texts, not_run = reviews.gate(changed, run_lane, post)
+    results, texts, not_run = reviews.gate(changed, run_lane, post, earlier)
+    _update(run_id, reviewed={"head": head, "results": results, "texts": {**(earlier.texts if earlier else {}), **texts}})
     if texts:
         _run(GH_BIN, "pr", "comment", pr_url, "--body", reviews.comment(texts), retry=True)
     failed = [check for check, result in results.items() if result == "fail"]

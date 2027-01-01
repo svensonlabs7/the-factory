@@ -122,6 +122,49 @@ def test_create_finishes_a_creation_that_stopped_part_way_and_refuses_a_repo_wit
     assert refused.returncode == 1 and "already exists with its own history" in refused.stderr
 
 
+def diff(path, line):
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+{line}\n"
+
+
+@pytest.mark.parametrize("text, strict", [
+    (diff("site/index.html", "<h1>Hello</h1>"), False),
+    (diff(".factory/preview.sh", "# needs no secrets") + diff("README.md", "log in first") + diff("package-lock.json", "session"), False),
+    (diff("site/index.html", "the author of the login page"), True),
+    (diff("site/about.html", "the author"), False),
+    (diff("site/index.html", "<h1>Hello</h1>") + diff("app.py", "charge(payment)"), True),
+    (diff("src/auth.ts", "export {}"), True),
+])
+def test_code_that_handles_logins_payments_or_data_keeps_the_strict_bar(text, strict):
+    assert reviews.sensitive(text) is strict
+
+
+def test_the_lighter_bar_replaces_the_skills_own_and_only_when_asked():
+    thermo = reviews.LANES[0]
+    strict, light = (reviews.prompt(thermo, "origin/main", "", "", faults_only=faults_only) for faults_only in (False, True))
+    assert "the skill's own approval rules. If it has none" in strict and reviews.FAULTS not in strict
+    assert reviews.FAULTS in light and "Follow the skill's own" not in light
+
+
+def test_a_passed_lane_is_settled_only_when_the_fix_is_outside_its_scope():
+    def rerun(fixed, **before):
+        ran, earlier = [], reviews.Earlier("abc", {"tests": "pass", "thermo-nuclear": "pass", "ponytail-review": "pass", "ux-laws": "pass", **before}, {}, fixed)
+        results, _, _ = reviews.gate(["ui/page.tsx"], lambda lane: ran.append(lane.check) or "**PASS**", lambda *_: None, earlier)
+        assert set(results.values()) == {"pass"}
+        return ran
+
+    everything = [lane.check for lane in reviews.REPO_LANES]
+    assert rerun(["app.py"]) == [check for check in everything if check != "ux-laws"]
+    assert rerun(["ui/page.tsx"]) == rerun(["app.py"], **{"ux-laws": "fail"}) == everything
+
+
+def test_a_rewritten_branch_or_an_unfinished_review_is_reviewed_in_full():
+    reviewed = {"head": "abc", "results": {}, "texts": {"thermo-nuclear": f"{reviews.REVIEW_NOT_RUN}: crashed"}}
+    assert reviews.earlier(None, "def", lambda *_: "") is None
+    assert reviews.earlier(reviewed, "def", lambda *_: "older") is None
+    kept = reviews.earlier(reviewed, "def", lambda *args: "abc" if args[0] == "merge-base" else "a.py\nb.py")
+    assert kept.fixed == ["a.py", "b.py"] and kept.words(reviews.LANES[0]) == ""
+
+
 def test_the_lane_loop_gives_every_lane_a_final_status_even_when_one_breaks_or_times_out():
     posted = []
     outcomes = {"tests": "**PASS**", "thermo-nuclear": RuntimeError("fetch failed"), "ponytail-review": None}
