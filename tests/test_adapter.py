@@ -18,6 +18,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from factory.intake import reviews
 from factory.intake.usage_limit import USAGE_LIMIT_DEFAULT_WAIT, USAGE_LIMIT_MAX_WAIT, usage_limit_wait
 
 SECRET = "test-secret"
@@ -50,6 +51,7 @@ case "$2" in *"Write your whole review to"*)
         printf x >> "$FAKE_AGENT_STATE/review-limit-calls"
         [ "$(wc -c < "$FAKE_AGENT_STATE/review-limit-calls")" -le 1 ] && { printf '%s\n' "$FAKE_REVIEW_LIMIT"; exit 1; }
     fi
+    printf '%s\\0' "$2" >> "$FAKE_AGENT_STATE/review-prompts"
     n=$(git rev-list --count HEAD..pr-head)
     failing=$(printf '%s' "${FAKE_REVIEWS:-pass}" | awk -F, -v n="$n" '{print (n <= NF) ? $n : $NF}')
     verdict=PASS
@@ -862,6 +864,29 @@ def test_a_blocked_review_of_another_repo_feeds_a_fix_round(foreign_app, monkeyp
     assert log.count("retry-saw-findings") == 1 and "ROUND-1-ONLY" in log
     calls = (root.parent / "gh-state" / "calls.log").read_text()
     assert "context=gate / thermo-nuclear -f state=failure" in calls and "context=gate / thermo-nuclear -f state=success" in calls
+
+
+def test_after_a_fix_each_lane_reviews_only_the_fix(foreign_app, monkeypatch):
+    foreign, root, client = foreign_app
+    monkeypatch.setenv("FAKE_REVIEWS", "thermo-nuclear,pass")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    first, second = git(foreign, "rev-list", "--reverse", f"trunk..factory/{run['run_id']}").split()
+    prompts = (root.parent / "agent-state" / "review-prompts").read_text().split("\0")[:-1]
+    assert len(prompts) == 4 and all(reviews.FAULTS in prompt for prompt in prompts)
+    assert not any("Your last review" in prompt for prompt in prompts[:2])
+    thermo, ponytail = prompts[2:]
+    assert all(f"git diff {first} pr-head" in prompt for prompt in (thermo, ponytail))
+    assert thermo.endswith("**BLOCK**") and ponytail.endswith("**PASS**")
+    assert run["reviewed"]["head"] == second and run["reviewed"]["results"]["thermo-nuclear"] == "pass"
+
+
+def test_code_that_handles_payments_gets_the_full_review_every_round(foreign_app, monkeypatch):
+    _, root, client = foreign_app
+    monkeypatch.setenv("FAKE_REVIEWS", "thermo-nuclear,pass")
+    monkeypatch.setenv("FAKE_SECRET", "payment")
+    assert wait_done(client, trigger(client, repo="acme/app").json()["run_id"])["status"] == "completed"
+    prompts = (root.parent / "agent-state" / "review-prompts").read_text()
+    assert prompts.count("\0") == 4 and reviews.FAULTS not in prompts and "Your last review" not in prompts
 
 
 def test_a_review_lane_that_hits_the_usage_limit_waits_for_the_reset_and_runs_again(foreign_app, monkeypatch):
