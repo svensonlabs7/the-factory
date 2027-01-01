@@ -129,8 +129,10 @@ def test_the_tunnel_routes_the_preview_page_and_nothing_else_new():
     rules = yaml.safe_load((ROOT / "infra/cloudflare-tunnel/config.yml").read_text())["ingress"]
     dash = next(rule["path"] for rule in rules if rule.get("hostname") == "dash.svensonlabs.dev")
     routed = [path for path in ("/", "/command", "/command/data", "/preview/0a1b2c3d", "/preview/0a1b2c3d/state",
+                                "/preview/0a1b2c3d/approve", "/preview/0a1b2c3d/reject", "/preview/0a1b2c3d/other",
                                 "/preview/../trigger", "/preview/", "/trigger", "/status/0a1b2c3d") if re.search(dash, path)]
-    assert routed == ["/", "/command", "/command/data", "/preview/0a1b2c3d", "/preview/0a1b2c3d/state"]
+    assert routed == ["/", "/command", "/command/data", "/preview/0a1b2c3d", "/preview/0a1b2c3d/state",
+                      "/preview/0a1b2c3d/approve", "/preview/0a1b2c3d/reject"]
 
 
 def script(tmp_path, app, ssh="exec sleep 60", egress="exit 0"):

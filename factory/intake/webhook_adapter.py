@@ -10,7 +10,7 @@ Endpoints:
   GET  /health    — liveness check, the runs in flight and the commit loaded
   GET  /ready     — 200 when a run could ship right now, else 503 and the problems
   GET  /command   — the operations dashboard, fed by GET /command/data
-  /preview/:run_id — start and open a run's app (factory/intake/previews.py)
+  /preview/:run_id — start and open a run's app (factory/intake/previews.py), then merge it or send it back (verdicts.py)
 """
 
 import fcntl
@@ -38,7 +38,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import auth, board, dashboard, previews, readiness, repo_tests, reviews, sandbox
+from factory.intake import auth, board, dashboard, pr_body, previews, readiness, repo_tests, reviews, sandbox, verdicts
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -60,7 +60,8 @@ TEST_CMD = shlex.split(os.environ.get("FACTORY_TEST_CMD", f"{FACTORY_ROOT}/facto
 PREVIEW_CMD = shlex.split(os.environ.get("FACTORY_PREVIEW_CMD", f"{FACTORY_ROOT}/factory/build/preview.sh"))
 AGENT_TIMEOUT = 1800  # 30-minute cap on a build round; the only hard deadline (the agent's own limit is an idle timeout)
 # Repos a trigger may name besides this one: FACTORY_REPOS in .env, comma separated "owner/name". Anything else is a 403.
-ALLOWED_REPOS = {r.strip().lower() for r in os.environ.get("FACTORY_REPOS", "").split(",") if r.strip()}
+ALLOWED_REPOS, MERGE_REPOS = ({r.strip().lower() for r in os.environ.get(name, "").split(",") if r.strip()} for name in (
+    "FACTORY_REPOS", "FACTORY_MERGE_REPOS"))  # the second is where approving a preview merges its PR; never this repo
 REPO_URL = os.environ.get("FACTORY_REPO_URL", "https://github.com/{repo}.git")
 # Read a clone before the sandbox runs anything in it: repo_scan.py on every round, and agent_check.py (one model pass)
 # when a repo is onboarded. The commands are overridable only because the tests' FACTORY_ROOT is a temporary clone
@@ -92,7 +93,7 @@ COMMAND_TIMEOUT = 300  # seconds for any single git or gh call, so a hang cannot
 READY_TIMEOUT = 10  # seconds for each readiness probe
 MIN_FREE_DISK = 5 * 2**30  # bytes free a run needs for its clone and build
 NOTES_DIR = ".git/factory"  # the builder's plan.md and guide.md; inside .git, so `git add -A` never commits them
-NOTES = ("guide", "plan")  # the PR description's order. Plan is last because qa-gate.yml hands the reviewer everything from its heading on
+NOTES = pr_body.NOTES
 NOTE_LIMIT = 20000  # characters kept of each note
 FINDINGS_LIMIT = 12000  # caps one round's own review text (tail) and the combined rendered history (prefix, oldest rounds first)
 LOG_TAIL = 4000  # characters of a failed run's log kept as findings
@@ -303,43 +304,12 @@ def _without_secrets(text: str) -> str:
     return "" if leak.returncode else text
 
 
-def _first_line(text: str) -> str:
-    return next((line.strip() for line in text.splitlines() if line.strip()), "")
-
-
 def _restore_notes(workdir: Path, run: dict) -> None:
     """A fix round's fresh clone starts from the notes the last round left, so the builder updates them."""
     for name in NOTES:
         if run.get(name):
             (workdir / NOTES_DIR).mkdir(parents=True, exist_ok=True)
             (workdir / NOTES_DIR / f"{name}.md").write_text(run[name])
-
-
-def _demote_headings(text: str) -> str:
-    """A line inside the task that starts with "#" would otherwise read as one of the PR description's own section
-    headings to the gate's extraction (an `awk`/`sed` anchored on "^## Task"/"^## Plan"). GitHub still renders it as
-    a heading (CommonMark tolerates up to 3 leading spaces), so this is invisible to a human reading the PR."""
-    return re.sub(r"(?m)^#", r" #", text)
-
-
-def _pr_body(run: dict) -> str:
-    """The PR description: metadata first, then the task (untruncated, so the gate can judge scope against the
-    whole request, not a 200-character fragment) and each note, each under its own heading, task first. Metadata
-    ahead of every heading keeps it out of whichever section the gate extracts; nothing follows the last section, so
-    GitHub's 65,536-character PR body limit is the only remaining cap on how much a task plus its notes can hold."""
-    body = f"Factory build {run['run_id']}"
-    if run.get("closes"):
-        body += f"\n\nCloses #{run['closes']}"
-    body += board.pr_line(run)
-    if run.get("preview"):
-        body += f"\n\n[Preview the app]({previews.PAGE_URL.format(run_id=run['run_id'])}) (operator login)"
-    if run.get("scans"):
-        body += "\n\nRead before the sandbox started: " + ", ".join(f"{name.replace('_', ' ')} {verdict}" for name, verdict in run["scans"].items())
-    for name in ("task", *NOTES):
-        text = _demote_headings(run["task"]) if name == "task" else run.get(name)
-        if text:
-            body += f"\n\n## {name.title()}\n\n{text}"
-    return body
 
 
 def _publish_notes(run_id: str, workdir: Path) -> None:
@@ -352,7 +322,7 @@ def _publish_notes(run_id: str, workdir: Path) -> None:
         shutil.copy(map_file, LOG_DIR / f"{run_id}.map.html")
     run = _load(run_id)
     if run.get("pr_url"):
-        _run(GH_BIN, "pr", "edit", run["pr_url"], "--body", _pr_body(run), retry=True)
+        _run(GH_BIN, "pr", "edit", run["pr_url"], "--body", pr_body.text(run), retry=True)
 
 
 # ---------------------------------------------------------------------------
@@ -450,7 +420,7 @@ def _work(target: Target, request: str, new: bool = False) -> Work:
     if target.repo is None:
         return Work(request, (SCAN_CMD,))
     if new:
-        return Work(NEW_APP_TASK.format(title=_first_line(request)[:60], request=request, review_standard=REVIEW_STANDARD), (SCAN_CMD,), fix_rounds=NEW_WORK_FIX_ROUNDS)
+        return Work(NEW_APP_TASK.format(title=pr_body.first_line(request)[:60], request=request, review_standard=REVIEW_STANDARD), (SCAN_CMD,), fix_rounds=NEW_WORK_FIX_ROUNDS)
     _run("git", "fetch", "--quiet", "origin", target.base, cwd=target.hub, retry=True)
     if not _run("git", "ls-tree", "--name-only", f"origin/{target.base}", "--", ENV_PROOF, cwd=target.hub):  # no proof yet
         return Work(ONBOARD_TASK.format(request=request, review_standard=REVIEW_STANDARD), (SCAN_CMD, AGENT_CHECK_CMD), onboarding=True, fix_rounds=NEW_WORK_FIX_ROUNDS)
@@ -751,7 +721,7 @@ def _build_round(run_id: str, attempt: int, prompt: str, branch: str, since: str
 
 def _run_agent(run_id: str, branch: str) -> None:
     run = _load(run_id)
-    request, repo = run["task"], run.get("repo")
+    request, repo = run.get("request") or run["task"], run.get("repo")  # `task` becomes what is built, so a second pass needs the original
     _update(run_id, started_at=time.time())
     _set_heartbeat(last_run=f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} ({', '.join(filter(None, (run_id, repo)))})", blocking_reason="—")
 
@@ -763,23 +733,32 @@ def _run_agent(run_id: str, branch: str) -> None:
         if problems := _problems(None if run.get("new") else repo or _home_repo()):  # a new app's repo may not exist yet
             return _finish(run_id, "error", error="not ready to build: " + "; ".join(problems))
         PREVIEWS.stop()
-        if run.get("new"):
+        if run.get("new") and not run.get("pr_url"):
             _run(*CREATE_CMD, run["repo"], NEW_REPO_VISIBILITY)  # create, or finish a creation that stopped part-way
         target = _target(repo)
         work = _work(target, request, new=bool(run.get("new")))
         task = work.task  # what this run builds; for an onboarding run, the request is sent again once its PR merges
-        _update(run_id, task=task, request=request, onboarding=work.onboarding, fix_rounds=work.fix_rounds)
-        head = _build_round(run_id, 0, _build_prompt(task, branch, run_id), branch, f"origin/{target.base}", target, work.scans)
-        body = _pr_body(_load(run_id))
-        title = (_first_line(task) or branch)[:72]
-        pr_url = _run(GH_BIN, "pr", "create", *target.gh, "--head", branch, "--base", target.base, "--title", title, "--body", body)
-        _update(run_id, pr_url=pr_url)
-        _log_action(run_id, "pr_opened", url=pr_url)
-        board.tell(GH_BIN, run, f"PR open: {pr_url}")
-        # Each pass waits on the checks for `head`. The last pass only decides, because no fix rounds are left.
         findings_history = []
-        for attempt in range(1, work.fix_rounds + 2):
-            _update(run_id, status="qa")
+        sent_back = run.get("sent_back")  # what the requester wants changed, when this is not the run's first pass
+        first = run["attempt"] + 1 if sent_back else 0  # rounds keep counting, and each pass gets its own fix rounds
+        limit = first + work.fix_rounds
+        _update(run_id, task=task, request=request, onboarding=work.onboarding, fix_rounds=limit)
+        if sent_back:
+            pr_url = run["pr_url"]
+            _run("git", "fetch", "--quiet", "origin", branch, cwd=target.hub, retry=True)
+            findings_history.append({"round": first, "findings": f"#### requester\n{sent_back}"})
+            head = _build_round(run_id, first, _fix_prompt(task, findings_history, branch, run_id), branch, f"origin/{branch}", target, work.scans)
+        else:
+            head = _build_round(run_id, 0, _build_prompt(task, branch, run_id), branch, f"origin/{target.base}", target, work.scans)
+            body = pr_body.text(_load(run_id))
+            title = (pr_body.first_line(task) or branch)[:72]
+            pr_url = _run(GH_BIN, "pr", "create", *target.gh, "--head", branch, "--base", target.base, "--title", title, "--body", body)
+            _update(run_id, pr_url=pr_url)
+            _log_action(run_id, "pr_opened", url=pr_url)
+            board.tell(GH_BIN, run, f"PR open: {pr_url}")
+        # Each pass waits on the checks for `head`. The last pass only decides, because no fix rounds are left.
+        for attempt in range(first + 1, limit + 2):
+            _update(run_id, status="qa", head=head)
             _set_heartbeat(pipeline_status="qa", build_status="ok", qa_gate_status="waiting")
             results, findings, not_run = _gate(run_id, target, branch, head, pr_url)
             _log_action(run_id, "gate_result", attempt=attempt, checks=results)
@@ -789,7 +768,7 @@ def _run_agent(run_id: str, branch: str) -> None:
             # A reviewer that crashed found nothing to fix, so a fix round would only feed the builder its error text.
             if sorted(not_run) == failed:
                 return _finish(run_id, "error", error=f"{', '.join(failed)} could not run its review; rerun the failed checks")
-            if attempt > work.fix_rounds:
+            if attempt > limit:
                 return _finish(run_id, "blocked", blocking_reason=f"{', '.join(failed)} still failing after {work.fix_rounds} fix rounds")
             findings_history.append({"round": attempt, "findings": findings})
             head = _build_round(run_id, attempt, _fix_prompt(task, findings_history, branch, run_id), branch, head, target, work.scans)
@@ -974,7 +953,28 @@ def command_data():
     }
 
 
-app.include_router(previews.routes(PREVIEWS, lambda run_id: _load(run_id) if _meta(run_id).exists() else None))
+def _send_back(run: dict, comment: str) -> None:
+    """Queue another pass on the run's own PR. The comment joins the request, so the reviewers judge the PR against it too."""
+    _check_capacity()
+    run_id, request = run["run_id"], f"{run.get('request') or run['task']}\n\nAfter trying it, the requester asked for this change:\n{comment}"
+    _update(run_id, status="queued", queued_at=time.time(), request=request, sent_back=comment, blocking_reason=None, error=None)
+    _log_action(run_id, "sent_back")
+    RUN_EXECUTOR.submit(_run_agent, run_id, run["branch"])
+
+
+def _merged(run: dict, commit: str) -> None:
+    _update(run["run_id"], merged_at=time.time())
+    _log_action(run["run_id"], "approved", commit=commit)
+
+
+def _known(run_id: str) -> Optional[dict]:
+    return _load(run_id) if _meta(run_id).exists() else None
+
+
+GH = functools.partial(_run, GH_BIN)
+VERDICTS = verdicts.Verdicts(_known, PREVIEWS.tried, GH, MERGE_REPOS, IN_FLIGHT, _merged, _send_back, _without_secrets)
+app.include_router(previews.routes(PREVIEWS, _known, VERDICTS.status))
+app.include_router(verdicts.routes(VERDICTS))
 
 
 def _recover() -> None:

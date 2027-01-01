@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 SCRIPT = ".factory/preview.sh"  # in the target repo: installs, builds and serves the app
@@ -45,6 +45,7 @@ class _Preview:
     def __init__(self, run: dict):
         self.run = run
         self.state = "starting"  # then ready, and last stopped or failed
+        self.came_up = False
         self.commit = ""
         self.started_at = time.time()
         self.cancelled = False
@@ -112,7 +113,7 @@ class Previews:
             with open(self._output, "w") as out:
                 try:
                     with self._checkout(preview.run) as workdir:
-                        preview.commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=workdir, capture_output=True, text=True, timeout=STOP_TIMEOUT).stdout.strip()
+                        preview.commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=workdir, capture_output=True, text=True, timeout=STOP_TIMEOUT).stdout.strip()
                         if not (workdir / SCRIPT).is_file():
                             raise RuntimeError(f"This PR has no {SCRIPT}, so the factory does not know how to start its app.")
                         with self._launch:
@@ -122,7 +123,7 @@ class Previews:
                             preview.process = subprocess.Popen([*self._cmd, str(workdir), SCRIPT, str(PORT)], stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
                         while preview.process.poll() is None:
                             if preview.state == "starting" and _answers():
-                                preview.state = "ready"
+                                preview.state, preview.came_up = "ready", True
                             if time.time() - preview.started_at > MAX_AGE:
                                 out.write(f"\nstopped: the preview passed {MAX_AGE // 60} minutes\n")
                                 preview.cancelled = True
@@ -139,6 +140,11 @@ class Previews:
             if preview.state != "failed":
                 preview.state = "stopped"
 
+    def tried(self, run_id: str) -> str:
+        """The commit whose app came up for this run, or "": what an approval is about. Kept after it stops, until another starts."""
+        current = self._current
+        return current.commit if current and current.run["run_id"] == run_id and current.came_up else ""
+
     def status(self, run_id: str) -> dict:
         """What the preview page shows for this run."""
         current = self._current
@@ -146,7 +152,7 @@ class Previews:
         other = current if current and not mine and current.state in ("starting", "ready") else None
         return {
             "state": mine.state if mine else "off",
-            "commit": mine.commit if mine else "",
+            "commit": mine.commit[:7] if mine else "",
             "started_at": mine.started_at if mine else None,
             "output": self._output.read_text(errors="replace")[-OUTPUT_TAIL:] if mine and mine.state == "failed" else "",
             "busy": self._busy(),
@@ -155,8 +161,14 @@ class Previews:
         }
 
 
-def routes(previews: Previews, load: Callable[[str], Optional[dict]]) -> APIRouter:
-    """`load` returns a run's record, or None when there is none."""
+def own_page(request: Request) -> None:
+    """The login cookie goes with a request from any page, the previewed app included, so only this site's own may act."""
+    if urlsplit(request.headers.get("origin", "")).netloc != request.headers["host"]:
+        raise HTTPException(status_code=403, detail="Only the preview page can do this")
+
+
+def routes(previews: Previews, load: Callable[[str], Optional[dict]], verdict: Callable[[dict], dict]) -> APIRouter:
+    """`load` returns a run's record, or None when there is none. `verdict` is what its page may say about it."""
     router = APIRouter()
 
     def known(run_id: str) -> dict:
@@ -173,13 +185,10 @@ def routes(previews: Previews, load: Callable[[str], Optional[dict]]) -> APIRout
     @router.get("/preview/{run_id}/state")
     def state(run_id: str):
         run = known(run_id)
-        return {"task": (run.get("request") or run["task"])[:300], "pr_url": run.get("pr_url"), **previews.status(run_id)}
+        return {"task": (run.get("request") or run["task"])[:300], "pr_url": run.get("pr_url"), **verdict(run), **previews.status(run_id)}
 
-    @router.post("/preview/{run_id}")
-    def start(run_id: str, request: Request):
-        # The login cookie goes with a request from any page, the previewed app included, so only this site's own may start one.
-        if urlsplit(request.headers.get("origin", "")).netloc != request.headers["host"]:
-            raise HTTPException(status_code=403, detail="Start a preview from its own page")
+    @router.post("/preview/{run_id}", dependencies=[Depends(own_page)])
+    def start(run_id: str):
         run = known(run_id)
         if not previews.start(run):
             raise HTTPException(status_code=409, detail="A build is running")
