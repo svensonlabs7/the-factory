@@ -232,7 +232,7 @@ function prLink(run, className = "") {
 }
 /** The app itself, while there is a PR left to judge. */
 function previewLink(run) {
-  return run.preview && run.pr && run.pr.state === "OPEN" ? el("a", { href: "/preview/" + run.run_id, textContent: "Preview the app" }) : null;
+  return run.preview && run.pr && run.pr.state === "OPEN" ? el("a", { href: "/preview/" + run.run_id, textContent: run.recommended ? "Grok Bot recommends approving" : "Preview the app" }) : null;
 }
 const empty = message => text("p", message);
 

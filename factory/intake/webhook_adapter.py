@@ -38,7 +38,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from factory.intake import auth, board, dashboard, files, pr_body, previews, readiness, repo_tests, reviews, sandbox, verdicts
+from factory.intake import auth, board, bot, dashboard, files, pr_body, previews, readiness, repo_tests, reviews, sandbox, verdicts
 from factory.intake.usage_limit import usage_limit_wait
 
 # ---------------------------------------------------------------------------
@@ -938,10 +938,11 @@ def command_data():
     }
 
 
-def _send_back(run: dict, comment: str) -> None:
+def _send_back(run: dict, comment: str, by_bot: bool) -> None:
     """Queue another pass on the run's own PR. The comment joins the request, so the reviewers judge the PR against it too."""
     run_id, request = run["run_id"], f"{run.get('request') or run['task']}\n\nAfter trying it, the requester asked for this change:\n{comment}"
-    _admit(run_id, request=request, sent_back=comment, blocking_reason=None, error=None)
+    _admit(run_id, request=request, sent_back=comment, recommended=None, blocking_reason=None, error=None,
+           bot_send_backs=run.get("bot_send_backs", 0) + by_bot)
     _log_action(run_id, "sent_back")
     RUN_EXECUTOR.submit(_run_agent, run_id, run["branch"])
 
@@ -951,14 +952,30 @@ def _merged(run: dict, commit: str) -> None:
     _log_action(run["run_id"], "approved", commit=commit)
 
 
+def _recommended(run: dict, recommendation: dict) -> None:
+    _update(run["run_id"], recommended=recommendation)
+    _log_action(run["run_id"], "recommended", commit=recommendation["commit"])
+
+
+async def _signed(request: Request) -> bytes:
+    body = await request.body()
+    try:
+        auth.authenticate(body, request.headers, WEBHOOK_SECRETS, REPLAY_DIR)
+    except HTTPException as exc:
+        _log_rejection(request, exc.detail, True)
+        raise
+    return body
+
+
 def _known(run_id: str) -> Optional[dict]:
     return _load(run_id) if _meta(run_id).exists() else None
 
 
 GH = functools.partial(_run, GH_BIN)
-VERDICTS = verdicts.Verdicts(_known, PREVIEWS.tried, GH, MERGE_REPOS, IN_FLIGHT, _merged, _send_back, _without_secrets)
+VERDICTS = verdicts.Verdicts(_known, PREVIEWS.tried, GH, MERGE_REPOS, IN_FLIGHT, _merged, _send_back, _recommended, _without_secrets)
 app.include_router(previews.routes(PREVIEWS, _known, VERDICTS.status))
 app.include_router(verdicts.routes(VERDICTS))
+app.include_router(bot.routes(_signed, _runs, _known, PREVIEWS, VERDICTS))
 
 
 def _recover() -> None:

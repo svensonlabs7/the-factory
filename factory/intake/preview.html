@@ -40,6 +40,7 @@ pre { margin: 0; max-height: 320px; overflow: auto; padding: 14px 18px; border-r
   <pre id="output" tabindex="0" aria-label="The app's last output" hidden></pre>
   <section id="verdict" aria-labelledby="ask" hidden>
     <h2 id="ask">Is this what you asked for?</h2>
+    <p id="bot" hidden></p>
     <p id="why"></p>
     <button id="approve" class="go quiet" type="button" hidden>Approve and merge</button>
     <form id="reject">
@@ -80,7 +81,8 @@ function show(data) {
   $("start").hidden = live || data.stage === "building" || data.stage === "merged" || data.stage === "closed"; $("start").disabled = busy;
   $("verdict").hidden = data.stage !== "open" || state === "starting";
   tried = data.tried;
-  put("why", data.no_merge || `Approving merges the version you tried, commit ${tried.slice(0, 7)}.`);
+  $("bot").hidden = !data.recommended; put("bot", data.recommended ? `Grok Bot tried this version and recommends approving it: ${data.recommended}` : "");
+  put("why", data.no_merge || `Approving merges the version ${data.recommended ? "Grok Bot" : "you"} tried, commit ${tried.slice(0, 7)}.`);
   $("approve").hidden = !!data.no_merge;
   $("output").hidden = !data.output; put("output", data.output);
 }

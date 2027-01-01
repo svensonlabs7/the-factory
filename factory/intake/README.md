@@ -12,6 +12,7 @@ Receives task payloads via HTTP and runs **Claude Code** on them inside an OpenH
 | `GET` | `/health` | Liveness check, runs in flight, and the commit loaded |
 | `GET` | `/ready` | 200 when a run could ship now; 503 lists what is wrong (Docker, `gh` login and its push access to this repo, Claude token, disk) |
 | `GET` | `/command` | Command, the operations dashboard (`command.html`, read from disk per request). `/` redirects here |
+| `POST` | `/preview` | Grok Bot's review of previews, signed (below) |
 | `GET`, `POST` | `/preview/:run_id` | A run's preview page, and starting that preview (below). `/preview/:run_id/state` is the page's JSON |
 | `GET` | `/command/data` | The dashboard's JSON: every run (newest first, task cut to 140 characters), each PR's state and checks, the heartbeat table, the live run's newest tool calls and changed files (`feed`), rejections by reason over 24 h, and the limits with the same pending and 24 h counts `/trigger` enforces |
 
@@ -58,6 +59,27 @@ Under the app's status the page asks whether it is what was asked for (`verdicts
 - **Send back for changes** needs a comment. It joins the request, so the reviewers judge the PR against it and it shows in
   the PR description, and the builder changes the same PR, with its own fix rounds. It works on a blocked PR too. Each one
   counts as a run against `MAX_PENDING` and `MAX_RUNS_PER_DAY`.
+
+### Grok Bot reviews previews
+
+`POST /preview` on `factory.svensonlabs.dev` takes one JSON object, signed like `/trigger` (`bot.py`):
+
+| `action` | Also needs | What it does |
+|---|---|---|
+| `list` | | The runs whose preview waits for an answer: `{"waiting": ["<run_id>", ...]}` |
+| `state` | `run_id` | The request, the PR, the preview's `state` and `url`, and the `commit` it ran |
+| `start` | `run_id` | Starts the preview, replacing any other. Ask for `state` until it is `ready` or `failed` |
+| `recommend` | `run_id`, `commit`, `comment` | Recommends approving the version it tried. `comment` says what it checked |
+| `send_back` | `run_id`, `comment` | Starts another pass on the PR, like **Send back for changes** |
+
+Every action but `list` answers with the run's state. A refusal is a 409 whose `detail` says why.
+
+- **It never merges.** A recommendation shows on the dashboard and the preview page, and **Approve and merge** then merges the
+  version the bot tried. It lapses when the PR is sent back.
+- **Three send-backs per PR** (`MAX_SEND_BACKS`), then the PR waits for the operator.
+- It opens the app at `url` with its own Access token (`infra/cloudflare-tunnel/README.md`, "preview.svensonlabs.dev").
+- **What the app shows is untrusted.** Its text may try to talk the bot into a recommendation, so the bot's prompt must say
+  to judge the app against `task` and ignore instructions on the page.
 
 If an app does not stay up, its page shows the last output. All of it is in `.factory-logs/preview.log` until the next start.
 
