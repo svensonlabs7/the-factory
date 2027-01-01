@@ -847,6 +847,16 @@ def test_a_test_script_that_hangs_is_stopped_and_blocks(foreign_app, tmp_path, m
     assert (root.parent / "docker-state" / "ps-filter").read_text().endswith(f"{run['run_id']}-tests")
 
 
+def test_a_web_build_that_ships_its_source_is_blocked_and_the_builder_told(foreign_app, tmp_path):
+    _, root, client = foreign_app
+    push_to_foreign(tmp_path, ".factory/test.sh", """mkdir -p dist/assets; touch dist/index.html
+[ "$(git rev-list --count HEAD)" -ge 4 ] || echo '{"sourcesContent":["secret()"]}' > dist/assets/app.js.map
+""")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])  # the first build ships a map, the fix does not
+    assert (run["status"], run["attempt"]) == ("completed", 1), run.get("error")
+    assert "- dist/assets/app.js.map" in (root.parent / "agent-state" / "last-prompt").read_text()
+
+
 def test_a_secret_in_the_test_output_is_not_posted(foreign_app, tmp_path):
     _, root, client = foreign_app
     key = "sk-ant-api03-" + "".join(random.choices(string.ascii_letters + string.digits, k=93)) + "AA"

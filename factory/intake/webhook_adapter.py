@@ -585,7 +585,8 @@ def _run_tests(run_id: str, target: Target, branch: str, head: str, changed: lis
         start = _log_size(log_path)
         code = sandbox.run([*TEST_CMD, str(workdir), repo_tests.SCRIPT], workdir, repo_tests.TIMEOUT, lf, DOCKER_BIN)
         output = _without_secrets(_log_since(log_path, start)) or "(no output, or withheld because gitleaks found a secret in it)"
-        return repo_tests.review(code, output, script_changed=repo_tests.SCRIPT in changed)
+        maps = repo_tests.source_maps(workdir) if code == 0 else []  # a failed script may have left half a build
+        return repo_tests.review(code, output, script_changed=repo_tests.SCRIPT in changed, maps=maps)
 
 
 def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) -> tuple[dict[str, str], str, list[str]]:
