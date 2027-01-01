@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Preview · Factory Command</title>
+<style>
+:root { color-scheme: dark; --ink: #f6f5ff; --dark: #0b0b20; --lime: #e9f871; --pink: #ffaabb; --link: #c3ccff; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; padding: 24px; display: grid; place-items: center; background: radial-gradient(120% 90% at 50% 110%, #2b3a86, #070b1e 62%) fixed; color: var(--ink); font: 17px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { width: min(680px, 100%); padding: 28px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; background: #15183a; border: 1px solid rgba(255,255,255,.26); border-radius: 22px; }
+h1, p { margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: 24px; line-height: 1.25; }
+nav { display: flex; flex-wrap: wrap; gap: 0 24px; }
+nav a { color: var(--link); font-weight: 600; text-underline-offset: 4px; min-height: 44px; display: inline-flex; align-items: center; }
+#says { font-weight: 600; font-size: 20px; }
+#says.bad { color: var(--pink); }
+.go { justify-self: start; min-height: 48px; padding: 12px 24px; border: 0; border-radius: 24px; background: var(--lime); color: var(--dark); font: inherit; font-weight: 700; text-decoration: none; cursor: pointer; }
+.go:disabled { background: none; color: var(--ink); border: 2px solid rgba(255,255,255,.5); cursor: default; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+pre { margin: 0; max-height: 320px; overflow: auto; padding: 14px 18px; border-radius: 12px; background: rgba(4,5,18,.66); font: 14px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <nav><a href="/command">Back to the dashboard</a><a id="pr" target="_blank" rel="noopener" hidden>Open the PR</a></nav>
+  <h1 id="task">Loading the preview…</h1>
+  <div role="status"><p id="says"></p><p id="note"></p></div>
+  <a id="open" class="go" target="_blank" rel="noopener" hidden>Open the app</a>
+  <button id="start" class="go" type="button" hidden>Start the preview</button>
+  <pre id="output" tabindex="0" aria-label="The app's last output" hidden></pre>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id), here = location.pathname.replace(/\/$/, "");
+const BUSY = "A build is using the sandbox. You can start the preview when it finishes.";
+let polling;
+const put = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value; };  // a status region announces every rewrite
+function show(data) {
+  const { state, busy } = data, live = state === "starting" || state === "ready";
+  const at = data.commit ? ` at commit ${data.commit}` : "";
+  const ends = data.started_at ? new Date((data.started_at + 3600) * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  const [says, note] = {
+    off: ["Not running", busy ? BUSY : data.replaces ? `Starting this one stops the preview that is running now: ${data.replaces}` : "Starting it installs and runs this PR's latest commit, which can take a few minutes."],
+    starting: ["Starting", `Installing and starting the app${at}. This can take a few minutes, and you can leave this page.`],
+    ready: ["Running", `The app is up${at}. It stops around ${ends}, or sooner if a build starts.`],
+    stopped: ["Stopped", busy ? BUSY : "Previews stop after an hour, or when a build needs the sandbox."],
+    failed: ["The app did not stay up", busy ? BUSY : "Its last output is below. Starting it again uses the PR's latest commit."],
+  }[state];
+  if (data.task) put("task", data.task);
+  put("says", says); put("note", note);
+  $("says").className = state === "failed" ? "bad" : "";
+  $("pr").hidden = !(data.pr_url || "").startsWith("https://");
+  if (!$("pr").hidden) $("pr").href = data.pr_url;
+  $("open").hidden = state !== "ready"; $("open").href = data.url;
+  $("start").hidden = live; $("start").disabled = busy;
+  $("output").hidden = !data.output; put("output", data.output);
+}
+async function refresh() {
+  clearTimeout(polling);
+  try {
+    const response = await fetch(here + "/state", { cache: "no-store" });
+    if (!response.ok) throw new Error(response.status);
+    show(await response.json());
+  } catch (_) {
+    put("says", "Can't reach the factory"); put("note", "Trying again every few seconds. If this lasts, check that the Mac is awake.");
+    $("open").hidden = $("start").hidden = true;
+  }
+  polling = setTimeout(refresh, 3000);
+}
+$("start").addEventListener("click", async () => {
+  clearTimeout(polling);
+  $("start").disabled = true; put("says", "Starting"); put("note", "");
+  await fetch(here, { method: "POST" }).catch(() => {});  // refresh shows what came of it, a refusal included
+  refresh();
+});
+refresh();
+</script>
+</body>
+</html>

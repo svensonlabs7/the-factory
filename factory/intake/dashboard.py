@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
 
-RUN_FIELDS = ("run_id", "status", "attempt", "fix_rounds", "branch", "repo", "pr_url", "queued_at", "started_at", "finished_at", "blocking_reason", "error")
+RUN_FIELDS = ("run_id", "status", "attempt", "fix_rounds", "branch", "repo", "pr_url", "queued_at", "started_at", "finished_at", "blocking_reason", "error", "preview")
 PR_CACHE_TTL = 60  # seconds an open PR's state is reused; a merged or closed PR never changes, so it is kept for good
 _pr_cache: dict[str, tuple[float, dict]] = {}
 FEED_STEPS = 40  # the newest tool calls the dashboard lists

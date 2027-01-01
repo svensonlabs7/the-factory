@@ -230,6 +230,10 @@ function prLink(run, className = "") {
   if (!run.pr_url || !run.pr_url.startsWith("https://")) return null;
   return el("a", { href: run.pr_url, className, target: "_blank", rel: "noopener", textContent: "Open PR #" + (run.pr_url.match(/(\d+)\/?$/) || ["", ""])[1] });
 }
+/** The app itself, while there is a PR left to judge. */
+function previewLink(run) {
+  return run.preview && run.pr && run.pr.state === "OPEN" ? el("a", { href: "/preview/" + run.run_id, textContent: "Preview the app" }) : null;
+}
 const empty = message => text("p", message);
 
 // ---- shared pieces
@@ -258,7 +262,7 @@ function renderHead(line) {
   $("task").textContent = run ? run.task : "No run in progress. Send a task and it appears here.";
   if ($("headline").textContent !== says) $("headline").textContent = says;  // a status region: rewriting it repeats the announcement
   const note = says === "Paused" ? pipeline : stage === 4 ? "" : run ? "No input needed" : "";
-  $("next").replaceChildren(...[run && kindOf(run) === "live" ? text("span", duration(run), "mono") : null, note ? text("span", note) : null, stage === 4 ? prLink(run, "go") : null].filter(Boolean));
+  $("next").replaceChildren(...[run && kindOf(run) === "live" ? text("span", duration(run), "mono") : null, note ? text("span", note) : null, stage === 4 ? previewLink(run) : null, stage === 4 ? prLink(run, "go") : null].filter(Boolean));
 }
 function renderLine(line) {
   const { run, stage } = line, steps = data.feed ? data.feed.steps : [], changed = data.feed ? Object.values(data.feed.files) : [];
@@ -313,7 +317,7 @@ function renderRuns() {
     const kind = kindOf(run), facts = [["run", run.run_id], ["fix rounds", `${run.attempt || 0} of ${roundsOf(run)}`], ["queued", clock(run.queued_at)], ["finished", clock(run.finished_at)],
       ["duration", duration(run)], ["repo", run.repo || "the factory itself"], ["branch", run.branch || "—"]];
     $("detail").replaceChildren(text("h2", run.task, "name"), text("p", KINDS[kind], kind === "blocked" ? "bad" : ""), kind === "blocked" ? text("p", reasonOf(run)) : "",
-      el("dl", { className: "facts" }, ...facts.flatMap(([k, v]) => [text("dt", k), text("dd", v)])), run.pr ? lanes(run) : "", el("p", { style: "margin-top: 14px" }, prLink(run)));
+      el("dl", { className: "facts" }, ...facts.flatMap(([k, v]) => [text("dt", k), text("dd", v)])), run.pr ? lanes(run) : "", el("p", { style: "margin-top: 14px; display: flex; flex-wrap: wrap; gap: 14px 24px" }, prLink(run), previewLink(run)));
   }
   const done = data.runs.filter(r => !["queued", "live"].includes(kindOf(r))), good = done.filter(r => r.status === "completed");
   const share = part => done.length ? Math.round(100 * part.length / done.length) + "%" : "—";

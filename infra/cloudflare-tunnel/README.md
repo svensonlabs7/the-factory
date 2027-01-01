@@ -1,4 +1,4 @@
-# Cloudflare Tunnel: factory.svensonlabs.dev and dash.svensonlabs.dev
+# Cloudflare Tunnel: factory, dash and preview.svensonlabs.dev
 
 Exposes the intake adapter, which listens on `127.0.0.1:7654`, at `https://factory.svensonlabs.dev` (intake) and `https://dash.svensonlabs.dev` (the Command dashboard).
 The adapter stays bound to localhost. Only the tunnel reaches the internet.
@@ -17,6 +17,7 @@ cloudflared tunnel login                                    # authorize in a bro
 cloudflared tunnel create the-factory                       # prints the tunnel id; put it in config.yml
 cloudflared tunnel route dns the-factory factory.svensonlabs.dev
 cloudflared tunnel route dns the-factory dash.svensonlabs.dev
+cloudflared tunnel route dns the-factory preview.svensonlabs.dev   # only once its Access application exists (below)
 infra/install.sh                                            # from the repo root: installs config.yml and the agent
 ```
 
@@ -68,7 +69,14 @@ Twelve unsigned `POST /trigger` calls in a row with the token gave 401 five time
 
 ## dash.svensonlabs.dev
 
-The operator's dashboard. Cloudflare Access application `command` covers the whole hostname with an email login policy for the operator. The ingress rule routes only `^/(command(/data)?)?$`, so `/`, `/command` and `/command/data` reach the adapter. `/trigger`, `/status/<id>`, `/heartbeat` and every other path get the tunnel's 404 on this hostname, and `/command` gets a 404 on `factory.svensonlabs.dev`. Checked with `cloudflared tunnel --config config.yml ingress rule <url>`.
+The operator's dashboard. Cloudflare Access application `command` covers the whole hostname with an email login policy for the operator. The ingress rule routes only `/`, `/command`, `/command/data` and a run's `/preview/<run_id>` page to the adapter. `/trigger`, `/status/<id>`, `/heartbeat` and every other path get the tunnel's 404 on this hostname, and `/command` gets a 404 on `factory.svensonlabs.dev`. Checked with `cloudflared tunnel --config config.yml ingress rule <url>`.
+
+## preview.svensonlabs.dev
+
+The app of whichever PR is being previewed (`factory/intake/README.md`, "Previews"), on port 7700. Every path reaches it, and
+nothing listens there between previews. Cloudflare Access application `preview` covers the whole hostname with the
+operator's login policy and an HttpOnly cookie, so the previewed app cannot read it. **Create that application before the DNS
+record**: without it, anyone could open a running preview.
 
 Rotate the `grok-bot` token in the Cloudflare dashboard (Zero Trust, Access, Service credentials). Rotating the webhook secret is a separate
 step, described in `factory/intake/README.md`.
