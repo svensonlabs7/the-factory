@@ -6,9 +6,10 @@ from factory.intake.reviews import REVIEW_NOT_RUN
 
 SCRIPT = ".factory/test.sh"
 TIMEOUT = 900  # seconds, install included
-MISSING = (f"This repo has no {SCRIPT}, so nothing proves its tests pass. Add it: a bash script, run from the repo's root, "
-           "that installs the dependencies, builds, and runs every test, and exits non-zero when any step fails "
-           "(start it with `set -euo pipefail`).\n\n**BLOCK**")
+ADD_IT = (f"This repo has no {SCRIPT}, so nothing proves its tests pass. Add it: a bash script, run from the repo's root, "
+          "that installs the dependencies, builds, and runs every test, and exits non-zero when any step fails "
+          "(start it with `set -euo pipefail`).")
+MISSING = f"{ADD_IT}\n\n**BLOCK**"
 
 
 def review(code: Optional[int], output: str, script_changed: bool) -> str:

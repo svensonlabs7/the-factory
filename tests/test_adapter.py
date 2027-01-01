@@ -51,11 +51,14 @@ case "$2" in *"Write your whole review to"*)
         [ "$(wc -c < "$FAKE_AGENT_STATE/review-limit-calls")" -le 1 ] && { printf '%s\n' "$FAKE_REVIEW_LIMIT"; exit 1; }
     fi
     n=$(git rev-list --count HEAD..pr-head)
+    lane=${2%% *}
+    printf '%s' "$2" > "$FAKE_AGENT_STATE/review-${lane#/}-$n"
     failing=$(printf '%s' "${FAKE_REVIEWS:-pass}" | awk -F, -v n="$n" '{print (n <= NF) ? $n : $NF}')
     verdict=PASS
     case "$2" in "/$failing"*) verdict=BLOCK ;; esac
     mkdir -p .git/factory
     printf 'Reviewed %s.\nDUPLICATED-HELPER in change.txt. BLOCK ROUND-%s-ONLY\n' "$(git show pr-head:change.txt)" "$n" > .git/factory/review.md
+    [ "$FAKE_CRASH" = "${lane#/}-$n" ] && rm .git/factory/review.md && exit 0
     [ -z "$FAKE_NO_VERDICT" ] && printf '**%s**\n' "$verdict" >> .git/factory/review.md
     [ -n "$FAKE_REVIEW_SKILL_CHECK" ] && head -1 .claude/skills/ponytail-review/SKILL.md >> "$FAKE_AGENT_STATE/review-skill"
     exit 0 ;;
@@ -99,6 +102,8 @@ fi
 [ -n "$FAKE_TEST_SCRIPT" ] && { mkdir -p .factory; echo "$FAKE_TEST_SCRIPT" > .factory/test.sh; }
 if [ "${FAKE_COMMIT:-1}" = 1 ]; then
     echo "change $$ ${FAKE_SECRET:-}" > change.txt
+    # FAKE_PAGE: the first build adds a page. A fix leaves it alone, or with "moved" turns it into a file no UI lane reads.
+    [ -n "$FAKE_PAGE" ] && if [ ! -f index.html ]; then echo page > index.html; elif [ "$FAKE_PAGE" = moved ]; then git mv index.html page.txt; fi
     git add -A
     git commit -q -m fake
 fi
@@ -819,6 +824,7 @@ def test_a_repo_without_a_test_script_is_blocked_and_the_builder_told_to_add_it(
     remove_from_foreign(tmp_path, ".factory/test.sh")
     run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
     assert run["status"] == "blocked" and "tests still failing" in run["blocking_reason"]
+    assert run["task"].startswith(run["request"] + "\n\nThis repo has no .factory/test.sh")  # asked for from the first build
     assert "This repo has no .factory/test.sh" in (root.parent / "agent-state" / "last-prompt").read_text()
     assert not (root.parent / "agent-state" / "tested").exists()
 
@@ -858,6 +864,46 @@ def test_a_blocked_review_of_another_repo_feeds_a_fix_round(foreign_app, monkeyp
     assert log.count("retry-saw-findings") == 1 and "ROUND-1-ONLY" in log
     calls = (root.parent / "gh-state" / "calls.log").read_text()
     assert "context=gate / thermo-nuclear -f state=failure" in calls and "context=gate / thermo-nuclear -f state=success" in calls
+
+
+def test_an_apps_reviewers_block_only_on_real_faults_and_after_a_fix_judge_only_the_fix(foreign_app, monkeypatch):
+    foreign, root, client = foreign_app
+    monkeypatch.setenv("FAKE_REVIEWS", "thermo-nuclear,pass")
+    monkeypatch.setenv("FAKE_PAGE", "1")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert (run["status"], run["attempt"]) == ("completed", 1), run.get("error")
+    first_head = git(foreign, "rev-parse", f"factory/{run['run_id']}~1")
+    state = root.parent / "agent-state"
+    first, second = ((state / f"review-thermo-nuclear-code-quality-review-{n}").read_text() for n in (1, 2))
+    assert "BLOCK only for a real fault" in first and "## Your last review" not in first
+    assert f"git diff {first_head}..pr-head" in second and "ROUND-1-ONLY" in second.split("## Your last review")[1]
+    # The page did not change, so the UX lane's pass holds: it was not run again, and the new commit still has its status.
+    assert (state / "review-ux-laws-1").exists() and not (state / "review-ux-laws-2").exists()
+    head = git(foreign, "rev-parse", f"factory/{run['run_id']}")
+    calls = (root.parent / "gh-state" / "calls.log").read_text().splitlines()
+    assert any(f"statuses/{head}" in c and "context=gate / ux-laws -f state=success" in c and "Passed before" in c for c in calls)
+
+
+@pytest.mark.parametrize("reviews_, page", [("ux-laws,pass", "1"), ("thermo-nuclear,pass", "moved")])
+def test_the_ux_lane_runs_again_when_it_blocked_or_its_files_changed(foreign_app, monkeypatch, reviews_, page):
+    _, root, client = foreign_app
+    monkeypatch.setenv("FAKE_REVIEWS", reviews_)
+    monkeypatch.setenv("FAKE_PAGE", page)
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert (run["status"], run["attempt"]) == ("completed", 1), run.get("error")
+    descriptions = [c for c in (root.parent / "gh-state" / "calls.log").read_text().splitlines() if "gate / ux-laws" in c]
+    assert not any("Passed before" in c for c in descriptions)
+    assert (root.parent / "agent-state" / "review-ux-laws-2").exists() == (page == "1")  # moved: the PR now has no UI file
+
+
+def test_a_reviewer_that_crashed_last_time_judges_everything_since_its_own_last_review(foreign_app, monkeypatch):
+    foreign, root, client = foreign_app
+    monkeypatch.setenv("FAKE_REVIEWS", "thermo-nuclear,thermo-nuclear,pass")
+    monkeypatch.setenv("FAKE_CRASH", "ponytail-review-2")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert (run["status"], run["attempt"]) == ("completed", 2), run.get("error")
+    first_head = git(foreign, "rev-parse", f"factory/{run['run_id']}~2")
+    assert f"git diff {first_head}..pr-head" in (root.parent / "agent-state" / "review-ponytail-review-3").read_text()
 
 
 def test_a_review_lane_that_hits_the_usage_limit_waits_for_the_reset_and_runs_again(foreign_app, monkeypatch):

@@ -457,6 +457,8 @@ def _work(target: Target, request: str, new: bool = False) -> Work:
     proof = _run("git", "show", f"origin/{target.base}:{ENV_PROOF}", cwd=target.hub)
     if not proof.startswith("Status: pass"):
         raise RuntimeError(f"{ENV_PROOF} on {target.base} says this repo does not build or test here: {(proof.splitlines() or [''])[0][:200]}")
+    if not _run("git", "ls-tree", "--name-only", f"origin/{target.base}", "--", repo_tests.SCRIPT, cwd=target.hub):
+        request += f"\n\n{repo_tests.ADD_IT}"  # the tests lane blocks without it, so ask now instead of in a fix round
     return Work(request, (SCAN_CMD,))
 
 
@@ -643,8 +645,13 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
     run = _load(run_id)
     plan = run.get("plan") or ""
     task = run.get("task") or ""
+    last = run.get("last_gate") or {"head": head, "results": {}, "reviews": {}}  # after a fix, what the gate said before it
+    # --no-renames, so a file moved out of a lane's scope still counts as a change in it.
+    since = _run("git", "diff", "--name-only", "--no-renames", f"{last['head']}..{head}", cwd=target.hub).splitlines()
+    still_passes = [lane.check for lane in reviews.LANES if last["results"].get(lane.check) == "pass" and not reviews.in_scope(lane, since)]
 
     def run_lane(lane: reviews.Lane) -> Optional[str]:
+        last_head, last_review = last["reviews"].get(lane.check, ("", ""))
         if lane is reviews.TESTS:
             return _run_tests(run_id, target, branch, head, changed)
         with _checkout(f"{run_id}-{lane.check}", f"review/{lane.check}", target.base, target) as workdir, \
@@ -653,7 +660,8 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
             _seed_skills(workdir, replace=reviews.SKILLS)
             lf.write(f"===== review {lane.check} =====\n")
             lf.flush()
-            prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, task=task, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}")
+            prompt = reviews.prompt(lane, f"origin/{target.base}", plan, systems, task=task, to_file=f"{NOTES_DIR}/{reviews.REVIEW_FILE}",
+                                    last_head=last_head, last_review=last_review)
             log_path = LOG_DIR / f"{run_id}.log"
             start = _log_size(log_path)
             code = _sandbox(run_id, workdir, prompt, reviews.LANE_TIMEOUT, lf, model=lane.model)
@@ -668,7 +676,10 @@ def _review(run_id: str, target: Target, branch: str, head: str, pr_url: str) ->
         _run(GH_BIN, "api", "-X", "POST", f"repos/{target.repo}/statuses/{head}", "-f", f"context=gate / {lane.check}",
              "-f", f"state={state}", "-f", f"description={description}", retry=True)
 
-    results, texts, not_run = reviews.gate(changed, run_lane, post)
+    results, texts, not_run = reviews.gate(changed, run_lane, post, still_passes)
+    # Each review keeps its own commit: a lane that did not finish this time was last judged at an earlier one.
+    finished = {check: (head, text) for check, text in texts.items() if check not in not_run}
+    _update(run_id, last_gate={"head": head, "results": results, "reviews": {**last["reviews"], **finished}})
     if texts:
         _run(GH_BIN, "pr", "comment", pr_url, "--body", reviews.comment(texts), retry=True)
     failed = [check for check, result in results.items() if result == "fail"]

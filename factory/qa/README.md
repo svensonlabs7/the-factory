@@ -44,9 +44,16 @@ secret can be read by anyone with write access to that repo, and every review th
 After each push, the adapter first runs the repo's own tests: `.factory/test.sh` from the PR's commit, on a fresh clone,
 in a fresh container with the builder's image, network and proxy but no agent and no token (`factory/build/run_tests.sh`).
 A non-zero exit, a missing script or passing 15 minutes is a BLOCK, and the end of the output goes to the fix round. A
-sandbox that could not start is `error`, never a finding. Onboarding and new apps write the script; a repo onboarded
-before it existed gets it in the first fix round of its next build. The PR's own copy runs, so a PR can fix it, and the
+sandbox that could not start is `error`, never a finding. Onboarding and new apps write the script; for a repo onboarded
+before it existed, the next build is asked for it along with the request. The PR's own copy runs, so a PR can fix it, and the
 review says so when a PR changes it: check then that it still runs every test.
+
+An app is not held to the factory's own bar. Its reviewers BLOCK only for a real fault: something broken for the app's users,
+a security hole, a risk of losing data, or something the request asked for that is missing (`APP_BAR` in `reviews.py`).
+Style, structure and wording are comments on the PR. Where a change handles sign-in, payments or people's data, each
+skill's own rules still decide. After a fix, a reviewer gets its last review and judges whether what it blocked on is
+fixed and whether the fix brought a new fault; a lane whose files did not change since it passed is not run again. The
+tests run on every push. PRs to this repo keep the skills' full rules.
 
 Then it runs each lane in scope in the sandbox (the builder's image, internal network and
 egress proxy) on a clone of the repo's default branch, with the PR as the ref `pr-head` and this repo's gate skills

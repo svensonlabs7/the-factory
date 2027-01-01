@@ -56,6 +56,13 @@ def test_only_the_lane_with_systems_gets_the_original_task_and_it_comes_before_t
     assert "## Task" not in reviews.prompt(thermo, "origin/main", "", "")  # no task: nothing to check against
 
 
+def test_only_an_apps_reviewer_gets_the_lighter_bar():
+    for lane in reviews.LANES:
+        ours, app = reviews.prompt(lane, "origin/main", "", ""), reviews.prompt(lane, "origin/main", "", "", to_file="review.md")
+        assert "following the skill's own approval rules" in ours and "real fault" not in ours
+        assert "BLOCK only for a real fault" in app and "sign-in, payments or people's data" in app
+
+
 def test_protect_requires_the_lanes_on_the_default_branch_for_admins_too(tmp_path):
     env = fake_gh(tmp_path, '''case "$1" in
   repo) echo trunk ;;
