@@ -46,10 +46,10 @@ Three layers, outermost first:
    anything else. Two service tokens are allowed: `grok-bot` (for the intake bot) and `factory-ops` (for the operator's own checks; its
    id and secret are `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` in `.env`). A request sends them as `CF-Access-Client-Id` and
    `CF-Access-Client-Secret` headers.
-3. **The adapter's signature** on `/trigger`: every call also needs the HMAC headers (`X-Hub-Signature-256`, `X-Factory-Timestamp`),
+3. **The adapter's signature** on `/trigger` and `/preview`: every call also needs the HMAC headers (`X-Hub-Signature-256`, `X-Factory-Timestamp`),
    which the Access token does not replace.
 
-The ingress rule in `config.yml` routes only `^/(trigger|health)$` on this hostname. Every other path gets the tunnel's 404. The adapter has no docs
+The ingress rule in `config.yml` routes only `^/(trigger|health|preview)$` on this hostname. Every other path gets the tunnel's 404. The adapter has no docs
 routes, and `/status/<run_id>` works only on `127.0.0.1:7654`.
 
 `POST /trigger` needs a valid, fresh, unreplayed signature, else 401. A signed request is refused with 429 while 5 runs are pending
@@ -77,6 +77,10 @@ The app of whichever PR is being previewed (`factory/intake/README.md`, "Preview
 nothing listens there between previews. Cloudflare Access application `preview` covers the whole hostname with the
 operator's login policy and an HttpOnly cookie, so the previewed app cannot read it. **Create that application before the DNS
 record**: without it, anyone could open a running preview.
+
+Grok Bot opens previews with a service token of its own, `grok-preview`, allowed by a second policy on this application (action
+Service Auth). Do not reuse `grok-bot` here: a previewed app is unreviewed code and may see the headers of the requests it
+gets, and `grok-bot` also opens `factory.svensonlabs.dev`. Keep the `Operator` policy as it is.
 
 Rotate the `grok-bot` token in the Cloudflare dashboard (Zero Trust, Access, Service credentials). Rotating the webhook secret is a separate
 step, described in `factory/intake/README.md`.
