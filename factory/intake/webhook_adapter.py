@@ -938,10 +938,11 @@ def command_data():
     }
 
 
-def _send_back(run: dict, comment: str, **fields) -> None:
+def _send_back(run: dict, comment: str, by_bot: bool) -> None:
     """Queue another pass on the run's own PR. The comment joins the request, so the reviewers judge the PR against it too."""
     run_id, request = run["run_id"], f"{run.get('request') or run['task']}\n\nAfter trying it, the requester asked for this change:\n{comment}"
-    _admit(run_id, request=request, sent_back=comment, recommended=None, blocking_reason=None, error=None, **fields)
+    _admit(run_id, request=request, sent_back=comment, recommended=None, blocking_reason=None, error=None,
+           bot_send_backs=run.get("bot_send_backs", 0) + by_bot)
     _log_action(run_id, "sent_back")
     RUN_EXECUTOR.submit(_run_agent, run_id, run["branch"])
 

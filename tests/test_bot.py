@@ -45,7 +45,7 @@ def test_it_can_only_recommend_the_version_it_tried_and_has_to_say_what_it_check
 def test_a_send_back_drops_the_recommendation_and_the_fourth_waits_for_the_operator(preview):  # noqa: F811
     module, client, run_id = preview
     assert ask(client, action="recommend", run_id=run_id, commit=ready(client, run_id), comment="ok").status_code == 200
-    for _ in range(module.bot.MAX_SEND_BACKS):
+    for _ in range(module.verdicts.MAX_SEND_BACKS):
         assert ask(client, action="send_back", run_id=run_id, comment="make the title blue").json()["stage"] == "building"
         assert wait_done(client, run_id)["recommended"] is None
     assert "make the title blue" in client.get(f"/status/{run_id}").json()["request"]

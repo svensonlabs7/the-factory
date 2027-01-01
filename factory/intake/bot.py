@@ -7,8 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from factory.intake import previews, verdicts
 
-MAX_SEND_BACKS = 3  # per PR, so the bot and the builder cannot go around forever; the operator can still send it back
-
 
 class Ask(BaseModel):
     model_config = ConfigDict(extra="forbid")  # so a signed /trigger body can never pass for one of these
@@ -30,14 +28,16 @@ def routes(signed: Callable[[Request], Awaitable[bytes]], runs: Callable[[], lis
             raise HTTPException(status_code=422, detail=exc.errors(include_url=False, include_context=False, include_input=False))
 
     def state(run: dict) -> dict:
+        verdict = answers.status(run)
+        del verdict["tried"]  # the page's: what an approval would merge. The bot answers about `commit`, what the preview ran
         return {
             "run_id": run["run_id"], "repo": run.get("repo"), "task": run.get("request") or run["task"], "pr_url": run.get("pr_url"),
-            **answers.status(run), **running.status(run["run_id"]), "commit": running.tried(run["run_id"]),  # in full: an answer has to name it
+            **verdict, **running.status(run["run_id"]), "commit": running.tried(run["run_id"]),  # in full: an answer has to name it
         }
 
     def waiting(run: dict) -> bool:
         return bool(run.get("status") == "completed" and run.get("preview") and run.get("pr_url") and not run.get("merged_at")
-                    and run.get("bot_send_backs", 0) < MAX_SEND_BACKS)
+                    and verdicts.bot_may_send_back(run))
 
     def wanted(status: dict) -> bool:
         return status["stage"] == "open" and not status["recommended"]
@@ -56,10 +56,7 @@ def routes(signed: Callable[[Request], Awaitable[bytes]], runs: Callable[[], lis
         elif asked.action == "recommend":
             answers.recommend(asked.run_id, asked.commit, asked.comment)
         elif asked.action == "send_back":
-            sent = run.get("bot_send_backs", 0)
-            if sent >= MAX_SEND_BACKS:
-                raise HTTPException(status_code=409, detail=f"You have sent this PR back {sent} times, so it waits for the operator now.")
-            answers.reject(asked.run_id, asked.comment, bot_send_backs=sent + 1)
+            answers.reject(asked.run_id, asked.comment, by_bot=True)
         return state(load(asked.run_id) or run)
 
     return router

@@ -10,6 +10,13 @@ from factory.intake import dashboard
 from factory.intake.previews import own_page
 
 
+MAX_SEND_BACKS = 3  # Grok Bot's, per PR, so it and the builder cannot go around forever; the operator has no limit
+
+
+def bot_may_send_back(run: dict) -> bool:
+    return run.get("bot_send_backs", 0) < MAX_SEND_BACKS
+
+
 class Approval(BaseModel):
     commit: str
 
@@ -20,7 +27,7 @@ class Rejection(BaseModel):
 
 class Verdicts:
     def __init__(self, load: Callable[[str], Optional[dict]], tried: Callable[[str], str], gh: Callable[..., str], merge_repos: set[str],
-                 in_flight: tuple[str, ...], merged: Callable[[dict, str], None], send_back: Callable[..., None],
+                 in_flight: tuple[str, ...], merged: Callable[[dict, str], None], send_back: Callable[[dict, str, bool], None],
                  recommended: Callable[[dict, dict], None],
                  without_secrets: Callable[[str], str]):
         self._load, self._tried, self._gh, self._merge_repos, self._in_flight = load, tried, gh, merge_repos, in_flight
@@ -91,15 +98,16 @@ class Verdicts:
                 raise HTTPException(status_code=409, detail="That is not the version the preview ran. Read its state and try the app again.")
             self._recommended(run, {"commit": commit, "comment": comment})
 
-    def reject(self, run_id: str, comment: str, **fields) -> None:
-        """`fields` join the run's record with the new pass."""
+    def reject(self, run_id: str, comment: str, by_bot: bool = False) -> None:
         if not (comment := comment.strip()):
             raise HTTPException(status_code=422, detail="Say what should change.")
         if not self._without_secrets(comment):  # it goes into the PR description
             raise HTTPException(status_code=422, detail="Your comment looks like it holds a password or key. Take it out and send it again.")
         with self._lock:
             run, _ = self._open(run_id)
-            self._send_back(run, comment, **fields)
+            if by_bot and not bot_may_send_back(run):
+                raise HTTPException(status_code=409, detail=f"You have sent this PR back {MAX_SEND_BACKS} times, so it waits for the operator now.")
+            self._send_back(run, comment, by_bot)
 
 
 def routes(verdicts: Verdicts) -> APIRouter:
