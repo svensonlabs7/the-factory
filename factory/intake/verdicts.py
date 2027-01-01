@@ -1,0 +1,96 @@
+"""What the requester says after trying a preview: approve, which merges the commit they tried in a repo the operator opted in
+(FACTORY_MERGE_REPOS), or send it back with a comment, which starts another pass on the same PR."""
+import threading
+from typing import Callable, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from factory.intake import dashboard
+from factory.intake.previews import own_page
+
+
+class Approval(BaseModel):
+    commit: str
+
+
+class Rejection(BaseModel):
+    comment: str = Field(max_length=4000)
+
+
+class Verdicts:
+    def __init__(self, load: Callable[[str], Optional[dict]], tried: Callable[[str], str], gh: Callable[..., str], merge_repos: set[str],
+                 in_flight: tuple[str, ...], merged: Callable[[dict, str], None], send_back: Callable[[dict, str], None],
+                 without_secrets: Callable[[str], str]):
+        self._load, self._tried, self._gh, self._merge_repos, self._in_flight = load, tried, gh, merge_repos, in_flight
+        self._merged, self._send_back, self._without_secrets = merged, send_back, without_secrets
+        self._lock = threading.Lock()  # one verdict at a time, so a second click finds what the first one did
+
+    def status(self, run: dict) -> dict:
+        """`stage` says whether a verdict is still wanted. `tried` is the commit an approval would merge, and `no_merge` why it cannot."""
+        if run["status"] in self._in_flight:
+            stage = "building"
+        elif run.get("merged_at"):
+            stage = "merged"
+        elif not run.get("pr_url"):
+            stage = "none"
+        else:
+            pr = dashboard.pr_state(run["pr_url"], self._gh)  # None when GitHub cannot be read: the merge itself then decides
+            stage = {"MERGED": "merged", "CLOSED": "closed"}.get(pr["state"] if pr else "", "open")
+        tried = self._tried(run["run_id"])
+        if run["status"] != "completed":
+            no_merge = f"It can't be merged, because its reviews have not passed: {run.get('blocking_reason') or run.get('error') or run['status']}."
+        elif run.get("repo") not in self._merge_repos:
+            no_merge = "Merging from this page is off for this repo. If the app is right, merge the PR on GitHub."
+        elif not tried:
+            no_merge = "Start the preview and try the app before you approve it."
+        elif tried != run.get("head"):  # `head` is the commit the gate passed
+            no_merge = "The PR has changed since its reviews passed, so merge it on GitHub."
+        else:
+            no_merge = ""
+        return {"stage": stage, "tried": tried, "no_merge": no_merge}
+
+    def _open(self, run_id: str) -> tuple[dict, dict]:
+        if not (run := self._load(run_id)):
+            raise HTTPException(status_code=404, detail="Run not found")
+        status = self.status(run)
+        if status["stage"] != "open":
+            raise HTTPException(status_code=409, detail="This PR is no longer waiting for an answer.")
+        return run, status
+
+    def approve(self, run_id: str, commit: str) -> None:
+        with self._lock:
+            run, status = self._open(run_id)
+            if status["no_merge"]:
+                raise HTTPException(status_code=409, detail=status["no_merge"])
+            if commit != status["tried"]:
+                raise HTTPException(status_code=409, detail="The preview has changed since you opened this page. Try the app again.")
+            try:
+                # GitHub merges only this commit, and only if the branch's required checks pass.
+                self._gh("pr", "merge", run["pr_url"], "--squash", "--match-head-commit", commit)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=f"GitHub did not merge it: {str(exc)[-300:]}")
+            self._merged(run, commit)
+
+    def reject(self, run_id: str, comment: str) -> None:
+        if not (comment := comment.strip()):
+            raise HTTPException(status_code=422, detail="Say what should change.")
+        if not self._without_secrets(comment):  # it goes into the PR description
+            raise HTTPException(status_code=422, detail="Your comment looks like it holds a password or key. Take it out and send it again.")
+        with self._lock:
+            run, _ = self._open(run_id)
+            self._send_back(run, comment)
+
+
+def routes(verdicts: Verdicts) -> APIRouter:
+    router = APIRouter(dependencies=[Depends(own_page)])
+
+    @router.post("/preview/{run_id}/approve", status_code=204)
+    def approve(run_id: str, approval: Approval):
+        verdicts.approve(run_id, approval.commit)
+
+    @router.post("/preview/{run_id}/reject", status_code=204)
+    def reject(run_id: str, rejection: Rejection):
+        verdicts.reject(run_id, rejection.comment)
+
+    return router

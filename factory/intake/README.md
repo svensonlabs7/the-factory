@@ -47,6 +47,18 @@ new apps write the script when the app has pages; for a repo onboarded earlier, 
 - **Previews share one hostname**, so cookies and storage from one app are still there for the next. Use a private window
   when that matters.
 
+### Approving a preview or sending it back
+
+Under the app's status the page asks whether it is what was asked for (`verdicts.py`):
+
+- **Approve and merge** squash-merges the commit that was tried, and no other. It is offered only in the repos in
+  `FACTORY_MERGE_REPOS` in `.env` (comma separated, empty by default), and only when the factory's own gate passed that
+  commit. GitHub still applies the branch's required checks. This repo's own PRs are never merged from here, because they
+  can change the rules that check them.
+- **Send back for changes** needs a comment. It joins the request, so the reviewers judge the PR against it and it shows in
+  the PR description, and the builder changes the same PR, with its own fix rounds. It works on a blocked PR too. Each one
+  counts as a run against `MAX_PENDING` and `MAX_RUNS_PER_DAY`.
+
 If an app does not stay up, its page shows the last output. All of it is in `.factory-logs/preview.log` until the next start.
 
 ## Rejected requests
@@ -151,7 +163,8 @@ Its PRs are reviewed by the factory itself, with no token in that repo (`factory
 repo"). Run `factory/qa/protect.sh owner/name` once so the statuses it posts are required.
 
 A run that onboards a repo or builds a new app gets four fix rounds instead of two (`NEW_WORK_FIX_ROUNDS`), because the
-reviewers see all of its content for the first time; the run record keeps its own `fix_rounds` for the dashboard.
+reviewers see all of its content for the first time; the run record keeps its own `fix_rounds`, the number of its
+last allowed round, for the dashboard. Sending a preview back adds a round for the change and a fresh set after it.
 
 ## Building for a sprint board issue
 
@@ -253,6 +266,7 @@ The old secret stays valid for as long as `FACTORY_WEBHOOK_SECRET_PREVIOUS` is s
 | `FACTORY_WEBHOOK_SECRET` | *(required)* | HMAC secret for signature verification |
 | `FACTORY_WEBHOOK_SECRET_PREVIOUS` | *(unset)* | Old secret still accepted during a rotation. Empty means none |
 | `FACTORY_OPERATORS` | *(unset)* | GitHub logins whose issues `send.sh --issue` may send, comma separated. Empty means none |
+| `FACTORY_MERGE_REPOS` | *(unset)* | Repos where approving a preview merges its PR, comma separated. Empty means none |
 | `FACTORY_ROOT` | `/Users/labs/projects/the-factory` | Checkout the service runs from. Tests point it at a temporary repo |
 | `CLAUDE_CODE_OAUTH_TOKEN` | *(required for real runs)* | Pro plan token from `claude setup-token`. Forwarded into the sandbox |
 | `FACTORY_AGENT_CMD` | `uv run -q --script factory/build/run_agent.py` | Command that runs the agent. Called as `<command> <workdir> <prompt> <timeout-seconds>` |
