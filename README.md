@@ -8,14 +8,14 @@ Standalone: it shares no code or state with `the-machine`.
 
 ## Sending work to the factory
 
-On the factory's Mac, `factory/intake/send.sh` shows the task, asks, then signs and sends it:
+On the factory's machine, with the adapter running, `send.sh` shows the task, asks, then signs and sends it:
 
 ```bash
-factory/intake/send.sh "Add a health-check endpoint to the intake service"   # --repo owner/name for another repo
+factory/intake/send.sh "Add a health endpoint" --repo svensonlabs7/some-app   # no --repo: this repo
 ```
 
-Anything else, including a new app, is a signed JSON POST to `/trigger`. See
-[`factory/intake/README.md`](./factory/intake/README.md) for how a request is signed.
+Other senders, and any new app, use a signed JSON POST to `/trigger`
+([how to sign it](./factory/intake/README.md)).
 
 A change to this repo (no `repo` field):
 
@@ -24,8 +24,7 @@ A change to this repo (no `repo` field):
 ```
 
 A change to another allow-listed repo (`"repo": "owner/name"`). The first request for a repo
-onboards it instead of building the task; send the same request again once the onboarding PR
-merges:
+onboards it instead of building the task; send it again once the onboarding PR merges:
 
 ```json
 {"task": "Add a health endpoint", "repo": "svensonlabs7/some-app"}
@@ -34,7 +33,7 @@ merges:
 A new app (`repo` plus `"new": true`, allowed only under `FACTORY_NEW_REPO_OWNER`):
 
 ```json
-{"task": "A habit tracker for one person", "repo": "svensonlabs7/habits", "new": true}
+{"task": "A habit tracker for one person, with a weekly summary", "repo": "svensonlabs7/habits", "new": true}
 ```
 
 ## Architecture
