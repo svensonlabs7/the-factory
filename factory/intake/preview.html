@@ -18,6 +18,14 @@ nav a { color: var(--link); font-weight: 600; text-underline-offset: 4px; min-he
 #says.bad { color: var(--pink); }
 .go { justify-self: start; min-height: 48px; padding: 12px 24px; border: 0; border-radius: 24px; background: var(--lime); color: var(--dark); font: inherit; font-weight: 700; text-decoration: none; cursor: pointer; }
 .go:disabled { background: none; color: var(--ink); border: 2px solid rgba(255,255,255,.5); cursor: default; }
+#verdict { display: grid; gap: 14px; padding-top: 18px; border-top: 1px solid rgba(255,255,255,.26); }
+h2 { margin: 0; font-size: 20px; }
+form { display: grid; gap: 10px; }
+label { font-weight: 600; }
+textarea { width: 100%; min-height: 104px; padding: 12px 14px; border: 1px solid rgba(255,255,255,.5); border-radius: 12px; background: rgba(4,5,18,.66); color: var(--ink); font: inherit; resize: vertical; }
+.go.quiet { background: none; color: var(--ink); border: 2px solid rgba(255,255,255,.5); }
+#problem { color: var(--pink); font-weight: 600; }
+#problem:empty { display: none; }
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 pre { margin: 0; max-height: 320px; overflow: auto; padding: 14px 18px; border-radius: 12px; background: rgba(4,5,18,.66); font: 14px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
@@ -30,18 +38,33 @@ pre { margin: 0; max-height: 320px; overflow: auto; padding: 14px 18px; border-r
   <a id="open" class="go" target="_blank" rel="noopener" hidden>Open the app</a>
   <button id="start" class="go" type="button" hidden>Start the preview</button>
   <pre id="output" tabindex="0" aria-label="The app's last output" hidden></pre>
+  <section id="verdict" aria-labelledby="ask" hidden>
+    <h2 id="ask">Is this what you asked for?</h2>
+    <p id="why"></p>
+    <button id="approve" class="go quiet" type="button" hidden>Approve and merge</button>
+    <form id="reject">
+      <label for="comment">What should change?</label>
+      <textarea id="comment" maxlength="4000" required></textarea>
+      <button class="go quiet" type="submit">Send back for changes</button>
+    </form>
+    <p id="problem" role="alert"></p>
+  </section>
 </main>
 <script>
 "use strict";
 const $ = id => document.getElementById(id), here = location.pathname.replace(/\/$/, "");
 const BUSY = "A build is using the sandbox. You can start the preview when it finishes.";
-let polling;
+let polling, tried = "";
 const put = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value; };  // a status region announces every rewrite
 function show(data) {
   const { state, busy } = data, live = state === "starting" || state === "ready";
   const at = data.commit ? ` at commit ${data.commit}` : "";
   const ends = data.started_at ? new Date((data.started_at + 3600) * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
   const [says, note] = {
+    building: ["Being built", "The factory is building or reviewing this change. You can start the preview when it finishes."],
+    merged: ["Merged", "This change is in."],
+    closed: ["Closed", "This PR was closed without merging."],
+  }[data.stage] || {
     off: ["Not running", busy ? BUSY : data.replaces ? `Starting this one stops the preview that is running now: ${data.replaces}` : "Starting it installs and runs this PR's latest commit, which can take a few minutes."],
     starting: ["Starting", `Installing and starting the app${at}. This can take a few minutes, and you can leave this page.`],
     ready: ["Running", `The app is up${at}. It stops around ${ends}, or sooner if a build starts.`],
@@ -54,7 +77,11 @@ function show(data) {
   $("pr").hidden = !(data.pr_url || "").startsWith("https://");
   if (!$("pr").hidden) $("pr").href = data.pr_url;
   $("open").hidden = state !== "ready"; $("open").href = data.url;
-  $("start").hidden = live; $("start").disabled = busy;
+  $("start").hidden = live || data.stage === "building" || data.stage === "merged" || data.stage === "closed"; $("start").disabled = busy;
+  $("verdict").hidden = data.stage !== "open" || state === "starting";
+  tried = data.tried;
+  put("why", data.no_merge || `Approving merges the version you tried, commit ${tried.slice(0, 7)}.`);
+  $("approve").hidden = !!data.no_merge;
   $("output").hidden = !data.output; put("output", data.output);
 }
 async function refresh() {
@@ -65,7 +92,7 @@ async function refresh() {
     show(await response.json());
   } catch (_) {
     put("says", "Can't reach the factory"); put("note", "Trying again every few seconds. If this lasts, check that the Mac is awake.");
-    $("open").hidden = $("start").hidden = true;
+    $("open").hidden = $("start").hidden = $("verdict").hidden = true;
   }
   polling = setTimeout(refresh, 3000);
 }
@@ -75,6 +102,24 @@ $("start").addEventListener("click", async () => {
   await fetch(here, { method: "POST" }).catch(() => {});  // refresh shows what came of it, a refusal included
   refresh();
 });
+/** Send a verdict and say why when it is refused. */
+async function decide(button, verdict, body) {
+  clearTimeout(polling);
+  const label = button.textContent;
+  button.disabled = true; button.textContent = "Sending…"; put("problem", "");
+  try {
+    const response = await fetch(`${here}/${verdict}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (response.ok) $("comment").value = "";
+    else {
+      const { detail } = await response.json().catch(() => ({}));
+      put("problem", typeof detail === "string" ? detail : "The factory could not do that. Try again.");
+    }
+  } catch (_) { put("problem", "Can't reach the factory. Try again."); }
+  button.disabled = false; button.textContent = label;
+  refresh();
+}
+$("approve").addEventListener("click", event => decide(event.currentTarget, "approve", { commit: tried }));
+$("reject").addEventListener("submit", event => { event.preventDefault(); decide(event.submitter, "reject", { comment: $("comment").value }); });
 refresh();
 </script>
 </body>

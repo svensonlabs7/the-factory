@@ -6,7 +6,7 @@ ingress:
     path: ^/(trigger|health)$
     service: http://localhost:7654
   - hostname: dash.svensonlabs.dev
-    path: ^/(command(/data)?|preview/[0-9a-f]{8}(/state)?)?$
+    path: ^/(command(/data)?|preview/[0-9a-f]{8}(/(state|approve|reject))?)?$
     service: http://localhost:7654
   - hostname: preview.svensonlabs.dev
     service: http://localhost:7700

@@ -159,6 +159,10 @@ elif args[:2] == ["pr", "view"]:
         sys.exit(1)
     # FAKE_STALE: the first look still shows the previous commit, as GitHub does just after a push.
     print("stale-sha" if os.environ.get("FAKE_STALE") and call_number("view-calls") == 1 else git("rev-parse", branch()))
+elif args[:2] == ["pr", "merge"]:
+    if os.environ.get("FAKE_MERGE_REFUSED"):
+        print("the base branch policy prohibits the merge", file=sys.stderr)
+        sys.exit(1)
 elif args[:2] == ["pr", "checks"]:
     assert "--required" in args
     if os.environ.get("FAKE_GH_BROKEN"):
@@ -692,7 +696,7 @@ def _gate_step(name):
 def test_pr_body_keeps_metadata_out_of_the_task_the_gate_extracts(adapter, tmp_path):
     module, _, _ = adapter
     run = {"run_id": "abc12345", "task": "Add retry.", "closes": 9, "scans": {"repo_scan": "safe"}}
-    body = module._pr_body(run)
+    body = module.pr_body.text(run)
     assert "Closes #9" in body and "repo scan safe" in body  # still in the description, just not inside ## Task
     env = {"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}
     subprocess.run(["bash", "-c", _gate_step("Read the task")], env=env, check=True)
@@ -709,7 +713,7 @@ def test_pr_body_demotes_headings_inside_the_task_so_the_gate_keeps_it_whole(ada
         "guide": "done",
         "plan": "touch a.py only",
     }
-    body = module._pr_body(run)
+    body = module.pr_body.text(run)
     env = {"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}
     subprocess.run(["bash", "-c", _gate_step("Read the task")], env=env, check=True)
     task = (tmp_path / "task.md").read_text()
@@ -1777,7 +1781,7 @@ def test_command_data_counts_rejections_by_reason(adapter):
 
 
 def read_actions(module, run_id):
-    return module._read_jsonl(module._actions_log(run_id))
+    return module.files.read_jsonl(module._actions_log(run_id))
 
 
 def test_actions_log_records_the_run_lifecycle(adapter):

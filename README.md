@@ -58,7 +58,7 @@ A new app (`repo` plus `"new": true`, allowed only under `FACTORY_NEW_REPO_OWNER
 
 - Claude Code is the only build environment. No Cursor.
 - Agents open PRs. They never push to the base branch.
-- A PR merges only after it passes the QA gate. Branch protection requires `thermo-nuclear`, `ponytail-review`, `ux-laws`, `tests`, `lint` and `secrets`.
+- A PR merges only after it passes the QA gate. A person merges it on GitHub, or by approving its preview in a repo listed in `FACTORY_MERGE_REPOS`. Branch protection requires `thermo-nuclear`, `ponytail-review`, `ux-laws`, `tests`, `lint` and `secrets`.
 
 See [`CLAUDE.md`](./CLAUDE.md) for the rules agents follow.
 
