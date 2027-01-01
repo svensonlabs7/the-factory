@@ -1,6 +1,6 @@
 # /// script
 # requires-python = "==3.12.*"
-# dependencies = ["openhands-sdk==1.54.0", "openhands-workspace==1.54.0"]
+# dependencies = ["openhands-sdk==1.73.1", "openhands-workspace==1.73.1"]
 # ///
 """Run one factory task with Claude Code inside an OpenHands Docker sandbox.
 
@@ -23,8 +23,8 @@ from openhands.workspace import DockerWorkspace
 
 from steps import recorder
 
-# Pinned by digest. The tag is 1.54.0-python, which must match the SDK versions above.
-SERVER_IMAGE = "ghcr.io/openhands/agent-server@sha256:082368832a7e48087b64da38c7b2cf2442dd7621fde69f8d06ed52283ff136f8"
+# Pinned by digest. The tag is 1.73.1-python, which must match the SDK versions above.
+SERVER_IMAGE = "ghcr.io/openhands/agent-server@sha256:b3cd97e8080844fa57492c3e4d4c6468514a5aabaa02d92cba5cb3fa661f6667"
 SANDBOX_DIR = "/workspace/project"
 PROXY = "http://172.30.0.2:8888"  # factory-egress, set up by egress.sh
 COLIMA_SSH = Path.home() / ".colima/_lima/colima/ssh.config"
@@ -35,7 +35,7 @@ class SandboxWorkspace(DockerWorkspace):
     health check and API calls, which go to 127.0.0.1:host_port on this Mac, would never connect. Before the first
     health check, tunnel that port through the Colima VM, which can reach the container's address on the sandbox
     network. The tunnel only carries connections in: the container gains no way out. It relies on _wait_for_health and
-    _container_id in the pinned SDK (1.54.0), so check them when that version changes."""
+    _container_id in the pinned SDK (1.73.1), so check them, with a real run, when that version changes."""
 
     def _wait_for_health(self, *, timeout: float) -> None:
         ip = subprocess.run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self._container_id],

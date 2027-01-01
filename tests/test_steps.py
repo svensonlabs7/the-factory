@@ -4,7 +4,7 @@ import json
 from factory.build.steps import recorder
 
 
-class ACPToolCallEvent:  # the fields of the SDK's event (openhands-sdk 1.54.0) that the feed reads
+class ACPToolCallEvent:  # the fields of the SDK's event (openhands-sdk 1.73.1) that the feed reads
     def __init__(self, **fields):
         self.__dict__ = {"tool_call_id": "t1", "title": "Edit /workspace/project/src/app.py", "tool_kind": "edit", "status": "completed", "content": None, **fields}
 
