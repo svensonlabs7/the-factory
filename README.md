@@ -36,15 +36,16 @@ See [`CLAUDE.md`](./CLAUDE.md) for the rules agents follow.
 ## Layout
 
 ```
-.github/workflows/                                   QA gate and tests
-.claude/skills/                                      pstack, Ponytail and the QA review skills
+.github/workflows/                                   QA gate, tests, a watchdog and the static site
+.claude/skills/                                      pstack, Ponytail, Floorplan and the QA review skills
 .claude/agents/                                      Claude Code subagents
-factory/intake/                                      Signed webhook adapter, QA failure loop
+factory/intake/                                      Signed webhook adapter, Command dashboard, QA failure loop
 factory/build/                                       OpenHands sandbox runner
 factory/qa/                                          QA gate notes
 tests/                                               Adapter and wiring tests
 infra/cloudflare-tunnel/                             Public tunnel config (no credentials)
-vendor/                                              pstack and Ponytail sources
+knowledge/systems/                                   Self-taught ledger of 111 systems topics, each proven here
+vendor/                                              pstack, Ponytail and Floorplan sources
 ```
 
 ## Status
