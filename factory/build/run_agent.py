@@ -4,7 +4,7 @@
 # ///
 """Run one factory task with Claude Code inside an OpenHands Docker sandbox.
 
-Usage: run_agent.py <workdir> <prompt> <timeout-seconds>
+Usage: run_agent.py <workdir> <prompt> <timeout-seconds> [model]
 
 The sandbox sees only <workdir> and holds no GitHub credentials, so the caller
 publishes the branch. The only secret it receives is CLAUDE_CODE_OAUTH_TOKEN,
@@ -20,6 +20,8 @@ from pathlib import Path
 from openhands.sdk import Conversation
 from openhands.sdk.agent import ACPAgent
 from openhands.workspace import DockerWorkspace
+
+from steps import recorder
 
 # Pinned by digest. The tag is 1.54.0-python, which must match the SDK versions above.
 SERVER_IMAGE = "ghcr.io/openhands/agent-server@sha256:082368832a7e48087b64da38c7b2cf2442dd7621fde69f8d06ed52283ff136f8"
@@ -45,11 +47,13 @@ class SandboxWorkspace(DockerWorkspace):
 
 
 # The Docker VM mounts only the home directory, so <workdir> must live under it.
-workdir, prompt, timeout = sys.argv[1:]
+workdir, prompt, timeout, *model = sys.argv[1:]  # a review lane names its model; a build uses the default
 # Fail closed: no run starts unless egress.sh has locked the sandbox network down and proven it.
 subprocess.run([str(Path(__file__).with_name("egress.sh"))], check=True, timeout=600)
 # Set here, not by the caller, so only the container uses the proxy (forward_env copies these names in).
 os.environ.update(HTTPS_PROXY=PROXY, HTTP_PROXY=PROXY, NO_PROXY="localhost,127.0.0.1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+if model:
+    os.environ["ANTHROPIC_MODEL"] = model[0]
 # acp_prompt_timeout is an idle limit that every progress event resets, so it ends a silent agent, not a long one.
 # The adapter's AGENT_TIMEOUT is the only deadline on a round.
 agent = ACPAgent(acp_command=["claude-agent-acp"], acp_prompt_timeout=float(timeout))
@@ -59,8 +63,10 @@ with SandboxWorkspace(
     working_dir=SANDBOX_DIR,
     volumes=[f"{workdir}:{SANDBOX_DIR}"],
     network="factory-sandbox",
-    forward_env=["CLAUDE_CODE_OAUTH_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
+    forward_env=["CLAUDE_CODE_OAUTH_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ANTHROPIC_MODEL"],
 ) as workspace:
-    conversation = Conversation(agent=agent, workspace=workspace)
+    # The callback runs here, on the host, as each tool call reaches us; the sandbox cannot see or write the feed file.
+    feed = os.environ.get("FACTORY_STEPS")
+    conversation = Conversation(agent=agent, workspace=workspace, callbacks=[recorder(Path(feed), SANDBOX_DIR)] if feed else [])
     conversation.send_message(prompt)
     conversation.run()

@@ -26,7 +26,7 @@ It is worth it for any operation with a side effect that a client, a queue or a 
 
 ## In the factory
 - `factory/build/egress.sh:10-31`: create-if-missing for the network, recreate the proxy only when its config hash changes, flush and re-add the firewall chain, and check before inserting the jump rule. Running it every round converges on the same state. Right.
-- `factory/intake/webhook_adapter.py:199-213` (`_replayed`): an atomic `touch(exist_ok=False)` record per signature. Right for replay protection, and the same atomic-create pattern an idempotency key store needs.
+- `factory/intake/auth.py:20-34` (`_replayed`): an atomic `touch(exist_ok=False)` record per signature. Right for replay protection, and the same atomic-create pattern an idempotency key store needs.
 - `factory/intake/webhook_adapter.py:350`: pushing a fixed sha to `factory/<run_id>` is idempotent: a repeat is a no-op.
 - `factory/intake/webhook_adapter.py:604-605`: each run gets a fresh id and branch, so leftover state from one run never collides with the next.
 - `factory/intake/webhook_adapter.py:715-732` (`_recover`): on start, every in-flight run is closed as `error`. Right, but incomplete (gap below).

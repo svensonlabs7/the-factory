@@ -29,7 +29,7 @@ An API gateway is the single entry point in front of one or more backend APIs th
 ## In the factory
 The factory has a two-layer gateway, both bought not built, which is right for one service:
 - **Cloudflare Access** fronts the dashboard hostnames (identity at the edge), and the **`/trigger` webhook route is its own gateway in code** (`factory/intake/webhook_adapter.py`). For its one backend action (`_run_agent`) it enforces, in order:
-  - **authentication:** HMAC over `"<timestamp>.<body>"` (`_authenticate`, `_verify_signature`, `:180`+), plus a freshness window and replay store (`_replayed`) so a captured request cannot be resent;
+  - **authentication:** HMAC over `"<timestamp>.<body>"` (`factory/intake/auth.py`: `authenticate`, `signature`), plus a freshness window and replay store (`_replayed`) so a captured request cannot be resent;
   - **validation:** the `TriggerPayload` model (`:180-183`) constrains `branch` to `^factory/...`, enforcing the "never touch a base branch" invariant at the door (proof);
   - **admission:** `_check_capacity` returns 429 past `MAX_PENDING`/`MAX_RUNS_PER_DAY` (`:227-231`);
   - **routing:** the one validated action is dispatched to the single-worker executor (`:612`).

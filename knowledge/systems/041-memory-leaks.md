@@ -30,7 +30,7 @@ It matters for every long-running process: servers, daemons, workers. Short scri
 - [ ] **Has a long-running path been checked for a plateau?** · Applies when: the diff makes a server or worker keep data across requests or runs (caches, buffers, history, registries). · Block if: there is no evidence (a `tracemalloc` diff, or RSS across repeated identical load) that memory levels off.
 
 ## In the factory
-- `factory/intake/webhook_adapter.py:550,573-575`: `_recent_rejections` is pruned to `REJECTION_WINDOW` on every append. The replay directory is pruned by age (`_replayed`), and the per-request `ThreadPoolExecutor` in `/command/data` is closed by its `with` block. Right.
+- `factory/intake/webhook_adapter.py:550,573-575`: `_recent_rejections` is pruned to `REJECTION_WINDOW` on every append. The replay directory is pruned by age (`_replayed` in `factory/intake/auth.py`), and the per-request `ThreadPoolExecutor` in `/command/data` is closed by its `with` block. Right.
 - `factory/intake/webhook_adapter.py:647,671`: `_pr_cache` only inserts. Merged and closed PRs are kept "for good" and are never evicted, even after `_recover` prunes their runs. That is about 2 KB per PR, roughly 2 MiB a year at 3 PRs a day and 21 MiB at the 30-a-day cap. Acceptable: the adapter is restarted on every deploy, and the amount is tiny. Bound it (an LRU of a few hundred) only if the process ever runs for months untouched.
 - The live adapter (PID 40944, CPython 3.11) plateaus under repeated dashboard load (proof below): not leaking per request.
 - Not applicable at today's load: production heap profiling.

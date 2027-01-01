@@ -8,7 +8,7 @@ from typing import Optional
 USAGE_LIMIT_DEFAULT_WAIT = 1800
 USAGE_LIMIT_MAX_WAIT = 5 * 3600
 USAGE_LIMIT_RE = re.compile(r"session limit|usage limit", re.IGNORECASE)
-RESET_TIME_RE = re.compile(r"resets?\s+(\d{1,2}):(\d{2})\s*([ap]m)\s*\(utc\)", re.IGNORECASE)
+RESET_TIME_RE = re.compile(r"resets?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(utc\)", re.IGNORECASE)  # "3pm" or "5:40am"
 
 
 def usage_limit_wait(log_tail: str, now: Optional[dt.datetime] = None) -> Optional[tuple[float, str]]:
@@ -21,7 +21,7 @@ def usage_limit_wait(log_tail: str, now: Optional[dt.datetime] = None) -> Option
     wait: float = USAGE_LIMIT_DEFAULT_WAIT
     match = RESET_TIME_RE.search(log_tail)
     if match:
-        hour, minute, meridiem = int(match[1]) % 12, int(match[2]), match[3].lower()
+        hour, minute, meridiem = int(match[1]) % 12, int(match[2] or 0), match[3].lower()
         reset = now.replace(hour=hour + (12 if meridiem == "pm" else 0), minute=minute, second=0, microsecond=0)
         if reset <= now:
             reset += dt.timedelta(days=1)

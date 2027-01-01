@@ -51,7 +51,8 @@ A trigger names the repo it is for.
 Done when: tests prove a run for a second repo builds off its default branch, pushes and opens its PR there, and reads
 findings from there; the first real run needs the operator's webhook secret, so the loop does not do one.
 
-### 2b. Target any repo: the gate — status: done
+### 2b. Target any repo: the gate — status: done, then replaced by 2c
+2c retired the caller, `attach.sh` and the gate's `workflow_call` path: the factory now runs other repos' reviews itself.
 - Make `qa-gate.yml` callable (`on: workflow_call`) as well as `pull_request_target`, so another repo's caller
   (`factory/qa/caller.yml`, about ten lines, pinned by commit SHA) runs the same lanes with this repo's skills and
   cards. The adapter strips the caller's `gate / ` prefix from check names. `factory/qa/attach.sh owner/name` opens
@@ -65,14 +66,29 @@ every lane with the reason; `protect.sh` made the PR BLOCKED on those exact name
 protect a private repo's branches**, so the test repo was made public (it holds only a README and the caller). A
 private product repo needs GitHub Pro (or stays unprotected, so the gate is advisory there): decide before item 5.
 
+### 2c. The factory runs the reviews for other repos — status: done (its live run is part of item 6)
+Operator decision, 2026-11-30: no Claude token in any repo but this one. A token stored as a repo secret can be read by
+anyone with write access to that repo, and every review there bills the operator.
+- For a repo other than this one, after each push the adapter runs the three lanes itself, each in the sandbox (the
+  builder's image, internal network and proxy), on a clone of the repo's default branch with the PR as a ref and this
+  repo's gate skills copied over the clone's, as qa-gate.yml does. Thermo-nuclear gets the routed systems checks and
+  the plan. Each lane writes its review to the notes, ending PASS or BLOCK; no verdict is REVIEW-NOT-RUN.
+- It posts each result as a commit status `gate / <lane>` and the reviews as one PR comment, both checked with
+  gitleaks first, so `protect.sh`'s required checks still decide merges and fix rounds read the same findings.
+- Another repo then needs no caller workflow and no secret: `attach.sh` is retired, and `create.sh` seeds a README
+  instead of the caller.
+- Only the factory's own PRs are reviewed there; a person's PR in that repo is not, until a webhook adds it.
+Done when: a run for another repo is reviewed with no token in that repo, its PR shows the three statuses and the
+review comment, and protection blocks a failing one.
+
 ### 3. Scan every build for free — status: done
 The zero-token wall, on every build of every repo, including this one.
 - `factory/qa/repo_scan.py`, same shape as `rules.py`: install hooks (`postinstall`, `preinstall`, `setup.py`
   cmdclass, committed git hooks, `curl | sh` in Makefiles), workflows with `pull_request_target` that check out the
   PR head, `eval` of decoded blobs, raw-IP or paste-site URLs, binaries outside vendor paths. Plus gitleaks (have
   it) and `osv-scanner` for known-bad dependencies.
-- Three verdicts. `malicious` (remote code fetched and run, secret-theft workflow, instructions aimed at an AI
-  agent) refuses the build and writes the reason to the run and HEARTBEAT. `suspicious` stops and writes findings
+- Three verdicts. `malicious` (remote code fetched and run, secret-theft workflow, an agent file
+  that sends secrets out) refuses the build and writes the reason to the run and HEARTBEAT. `suspicious` stops and writes findings
   with IDs to `.factory/scan.md`; the operator acknowledges IDs there to proceed. `safe` proceeds.
 - Runs before anything in the clone executes. Every finding has one test that trips it and one that does not.
 Done when: a fixture repo with a `postinstall` that curls a script is refused, a normal Prisma `postinstall` is
@@ -86,9 +102,10 @@ default branch has no `.factory/env.md` onboards it instead of building the requ
    remote code, switch off checks, or run code beyond the project's build and test. Agent files that only describe
    the repo are normal (operator decision, 2026-11-23; see docs/research/). Malicious ends the run.
 2. The builder, following `factory/intake/onboard_task.md`, writes `.factory/env.md` (commands and results, first line
-   `Status: pass` or `Status: fail: <why>`), runs floorplan, and writes the repo's `CLAUDE.md`: the scan's verdict line,
-   stack, build and test, conventions with file pointers, domain terms, no-touch zones, a text map, and for a fork what
-   is kept or replaced. The request is context only.
+   `Status: pass` or `Status: fail: <why>`), runs floorplan, and writes the repo's `CLAUDE.md`: stack,
+   build and test, conventions with file pointers, domain terms, no-touch zones, a text map, and for a fork what
+   is kept or replaced. The request is context only. The scans' verdicts go in the PR description, because a repo
+   cannot verify a claim about its own scan.
 3. The PR goes through the gate. The HTML map stays at `.factory-logs/<run>.map.html`.
 Later runs build only when `env.md` starts with `Status: pass`.
 Proven by tests with a fake builder and model. Live, the model check failed closed without the factory's token
@@ -97,27 +114,47 @@ public open-source repo forked under `svensonlabs7`, check the brief, then send 
 
 ### 5. New app from an idea — status: done (its live trigger is part of item 6)
 A trigger with `"new": true` and a `repo` under `FACTORY_NEW_REPO_OWNER` creates the repo with `factory/qa/create.sh`
-(one commit on `main`: the gate's caller, pinned; then `protect.sh`), and the run builds from `new_app_task.md`: the spec
+(one commit on `main`: a README, since 2c; then `protect.sh`), and the run builds from `new_app_task.md`: the spec
 in `CLAUDE.md` before any code (pinned stack, structure, test strategy, constraints in the golden-rules form),
 `docs/why.md` (the "why we built this" record, operator decision 4), the smallest app with tests, and `.factory/env.md`.
 Proven by tests with a fake `create.sh` and builder, and live for `create.sh`: on 2026-11-30 it created
 `svensonlabs7/factory-new-app-test` (public) with only the caller pinned to `2490f41` and main protected on the three
 lanes. A real new-app run needs a signed trigger, so it is item 6's second step.
 
-### 6. Prove it end to end **(human)** — status: todo
-The operator names one real existing app and one real app idea. The loop stops here until they do, then runs
-items 4 and 5 against them and fixes what breaks. Until then, the fixtures from items 4 and 5 stand in.
-Every step below needs a signed trigger, so the operator either sends them or says the loop may sign with the
-webhook secret in `.env`:
-1. Item 1: one ordinary run on this repo; its PR shows `## Guide` and `## Plan`, and the gate cites the plan.
-2. Item 4: add a fork of the named existing app to `FACTORY_REPOS`, attach and protect it, set its token secret, and
-   send it a request. Its onboarding PR has an accurate brief and `env.md`; after merging, resend the request.
-3. Item 5: with the private-repo decision made and `.env` set, send the app idea with `"new": true`.
+### 6. Prove it end to end — status: done on fixtures; real targets still the operator's
+The loop signed its own triggers (operator's go-ahead, 2026-11-30) and ran every step on fixtures: this repo, and two
+throwaway public repos under `svensonlabs7` (`factory-test-app`, `factory-demo-app`). None of the target repos holds a
+Claude token or a workflow. Found and fixed by running for real, none of which the tests with a fake builder could see:
+- **No real build had worked since #58** made the sandbox network internal: Docker publishes no port there, so the SDK
+  never saw the server healthy (#94 tunnels it through the Colima VM).
+- The scans read the factory's own copied skills, and an empty repo failed its env proof (#99).
+- A scan verdict written into the repo's `CLAUDE.md` was an unverifiable claim and blocked four fix rounds, so it
+  moved to the PR description (#101).
+- A review lane that hit the plan's usage limit ended the run, and a reset time with no minutes ("3pm") was not
+  parsed (#100, #102). Onboarding and new apps now get four fix rounds, because reviewers read all of it fresh (#100).
 
-### 7. Gate hygiene — status: todo
-- The ux-laws lane gave opposite verdicts on identical vendored code (#70). Skip checksum-pinned third-party files
-  (`vendor/*/CHECKSUMS.txt`) in the review lanes; the free scan still covers them.
-- Rerun `factory/qa/router_report.py` once about 20 more reviews have saved data, and apply its advice.
+What each step showed:
+1. **Item 1, an ordinary run on this repo:** #96 passed all six checks first time; its description carries the guide
+   and the plan, and thermo-nuclear checks the diff against the plan.
+2. **Item 4, onboarding:** `factory-test-app#6` passed first time with no fix rounds: an accurate brief, `env.md`
+   (`Status: pass: nothing to build yet`), all three `gate / <lane>` statuses from the factory, the scans' verdicts in
+   the description, no secret in the repo. After merging, the request was resent as an ordinary build (below).
+3. **Item 5, a new app:** one trigger created `factory-demo-app` (README only, `main` protected on the three
+   statuses), then built `CLAUDE.md`, `docs/why.md`, a zero-dependency tip calculator with tests, and `env.md`
+   (`Status: pass`). `factory-demo-app#4` passed after two fix rounds and was merged.
+4. **An ordinary build in an onboarded repo** (`factory-test-app`, a one-page site): built five files; ponytail-review
+   and ux-laws passed; thermo-nuclear blocked after the two fix rounds an ordinary run gets, on real weaknesses in the
+   page's test helpers, with new points each round. The run ended `blocked` and nothing merged, as designed.
+
+Still the operator's: name one real existing app to fork and onboard and one real idea to build; decide how private
+product repos are protected (GitHub Pro, or an advisory gate; new apps are public until then, `.env`); and review #96.
+The fixtures can be deleted: `factory-test-app`, `factory-demo-app`, `factory-new-app-test`.
+
+### 7. Gate hygiene — status: half done
+- Done: the ux-laws lane's prompt says not to review files under `vendor/` (it judged identical vendored code both ways,
+  #70). The other two lanes still read vendored code: skipping it for them on a checksum file would trust a file the PR
+  can edit, and nothing here verifies the hashes against upstream.
+- Todo: rerun `factory/qa/router_report.py` once about 20 more reviews have saved data, and apply its advice.
 
 ## Operator-only, outside the loop
 - Run `infra/backup-secrets.sh` and store the result off this machine (the Backups gap stays open until then).

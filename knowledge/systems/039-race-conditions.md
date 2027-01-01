@@ -37,7 +37,7 @@ Always, for any state touched by more than one thread, process, request handler 
 - `factory/intake/webhook_adapter.py` (`_write_atomic`): meta and HEARTBEAT are written via a temp file and rename, so readers never see a torn file. Each run's meta has one writer (the worker thread). Right.
 - `factory/intake/webhook_adapter.py:532-547`: HEARTBEAT read-modify-write is under `HEARTBEAT_LOCK`, which the worker and request handlers share. Right.
 - `factory/intake/webhook_adapter.py:227-232`: `_check_capacity` and the new run's meta are written on the event loop with no `await` between them, so two `/trigger` requests cannot both take the last slot. Right.
-- `factory/intake/webhook_adapter.py:199-213` (`_replayed`): the atomic `touch(exist_ok=False)`, with `unlink(missing_ok=True)` for pruning. Right.
+- `factory/intake/auth.py:20-34` (`_replayed`): the atomic `touch(exist_ok=False)`, with `unlink(missing_ok=True)` for pruning. Right.
 - `.jsonl` logs are appended with `open("a")` (`O_APPEND`), so concurrent appends of small lines do not interleave. Right.
 - Gap (medium): `_push` reads `FETCH_HEAD` in `FACTORY_ROOT`, which defaults to `/Users/labs/projects/the-factory`, the operator's own working copy. Any other `git fetch` there between the adapter's fetch and its `rev-parse` (the operator, an editor's auto-fetch) makes the adapter push someone else's commit (see GAPS.md).
 - Not applicable at today's load: distributed locks and lock-free structures. There is one process with one worker thread.

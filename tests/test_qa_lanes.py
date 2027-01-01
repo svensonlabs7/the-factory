@@ -6,10 +6,12 @@ import sys
 import pytest
 import yaml
 
+from factory.intake import reviews
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCOPE = ROOT / "factory/qa/scope.sh"
 JOB = yaml.safe_load((ROOT / ".github/workflows/qa-gate.yml").read_text())["jobs"]["review"]
-LANES = {lane["check"]: lane for lane in JOB["strategy"]["matrix"]["include"]}
+LANES = {lane.check: lane for lane in reviews.LANES}
 
 
 @pytest.fixture
@@ -39,7 +41,7 @@ def scope(cwd, regex, rng="main...head"):
     return subprocess.run([SCOPE, regex, rng], cwd=cwd, capture_output=True, text=True)
 
 
-UX_PATHS = LANES["ux-laws"]["paths"]
+UX_PATHS = LANES["ux-laws"].paths
 
 
 @pytest.mark.parametrize("changed, out", [
@@ -73,13 +75,22 @@ def test_scope_bad_regex_fails_instead_of_skipping(repo):
 
 
 def test_lanes():
-    assert {name: {k: v for k, v in lane.items() if k != "paths"} for name, lane in LANES.items()} == {
-        "thermo-nuclear": {"check": "thermo-nuclear", "skill": "/thermo-nuclear-code-quality-review", "model": "opus",
-                           "systems": True, "plan": True},
-        "ponytail-review": {"check": "ponytail-review", "skill": "/ponytail-review", "model": "sonnet"},
-        "ux-laws": {"check": "ux-laws", "skill": "/ux-laws", "model": "sonnet"},
+    assert JOB["strategy"]["matrix"]["check"] == list(LANES)  # the workflow fans out over reviews.py's lanes
+    assert {name: (lane.skill, lane.model, lane.systems) for name, lane in LANES.items()} == {
+        "thermo-nuclear": ("/thermo-nuclear-code-quality-review", "opus", True),
+        "ponytail-review": ("/ponytail-review", "sonnet", False),
+        "ux-laws": ("/ux-laws", "sonnet", False),
     }
-    assert [name for name, lane in LANES.items() if "paths" in lane] == ["ux-laws"]
+    assert [name for name, lane in LANES.items() if lane.paths] == ["ux-laws"]
+
+
+@pytest.mark.parametrize("check", ["thermo-nuclear", "ux-laws"])
+def test_the_lane_step_gives_the_gate_its_lane_from_reviews_py(check):
+    step = next(s for s in JOB["steps"] if s.get("name") == "Lane")
+    out = subprocess.run(["bash", "-c", step["run"].replace("${{ matrix.check }}", check).replace('>> "$GITHUB_OUTPUT"', "")],
+                         cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    lane = LANES[check]
+    assert out == f"skill={lane.skill}\nmodel={lane.model}\npaths={lane.paths or ''}\nsystems={str(lane.systems).lower()}\n"
 
 
 def test_no_step_branches_on_the_lane_name():
@@ -96,18 +107,19 @@ def test_skipped_lane_writes_a_passing_review(tmp_path):
     skip = next(step for step in JOB["steps"] if step.get("name") == "Skip the review")
     subprocess.run(["bash", "-ec", skip["run"]], env={"RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"},
                    check=True)
-    gate = next(line for line in next(step for step in JOB["steps"] if step.get("name") == "Review")["run"].splitlines() if line.lstrip().startswith("grep -E"))
-    assert subprocess.run(["bash", "-o", "pipefail", "-c", gate], env={"RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"}).returncode == 0
+    gate = next(line for line in next(step for step in JOB["steps"] if step.get("name") == "Review")["run"].splitlines() if "reviews verdict" in line)
+    assert subprocess.run(["bash", "-o", "pipefail", "-c", gate], cwd=ROOT, env={"RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"}).returncode == 0
 
 
 def test_only_the_systems_lane_routes_and_its_review_receives_the_checks():
     steps = {step.get("name"): step for step in JOB["steps"]}
-    assert [name for name, lane in LANES.items() if lane.get("systems")] == ["thermo-nuclear"]
+    assert [name for name, lane in LANES.items() if lane.systems] == ["thermo-nuclear"]
     route = steps["Route the systems checks"]
-    assert route["if"] == "steps.scope.outputs.run == 'true' && matrix.systems"
+    assert route["if"] == "steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'"
     assert 'factory/qa/route.py "origin/${{ github.base_ref }}...pr-head"' in route["run"]
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in str(route)
-    assert "${systems:+" in steps["Review"]["run"]
+    assert '"$RUNNER_TEMP/systems.md"' in steps["Review"]["run"]  # handed to reviews.py's prompt
+    assert '"$RUNNER_TEMP/task.md"' in steps["Review"]["run"]  # handed to reviews.py's prompt
 
 
 _spec = importlib.util.spec_from_file_location("rules", ROOT / "factory/qa/rules.py")
@@ -167,9 +179,9 @@ def test_a_crashing_reviewer_gets_one_retry_then_is_marked_not_run(tmp_path, fai
     (tmp_path / "bin/claude").write_text(STUB_CLAUDE)
     (tmp_path / "bin/claude").chmod(0o755)
     run = next(step for step in JOB["steps"] if step.get("name") == "Review")["run"]
-    run = run.replace("${{ matrix.skill }}", "/x").replace("${{ matrix.model }}", "m").replace("${{ github.base_ref }}", "main")
+    run = run.replace("${{ matrix.check }}", "ponytail-review").replace("${{ steps.lane.outputs.model }}", "m").replace("${{ github.base_ref }}", "main")
     env = {"RUNNER_TEMP": str(tmp_path), "PATH": f"{tmp_path}/bin:/usr/bin:/bin", "FAIL_TIMES": str(fail_times), "REVIEW_RETRY_PAUSE": "0"}
-    result = subprocess.run(["bash", "-eo", "pipefail", "-c", "git() { echo abc; }; " + run], env=env, capture_output=True, text=True)
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", "git() { echo abc; }; " + run], cwd=ROOT, env=env, capture_output=True, text=True)
     assert (result.returncode != 0) == bool(code)
     assert (tmp_path / "n").read_text().strip() == str(tries)
     assert text in (tmp_path / "review.md").read_text()
@@ -229,11 +241,121 @@ def test_kaizen_report_summarizes_factory_runs():
 
 def test_the_reviewer_is_handed_the_plan_section_of_the_pr_description(tmp_path):
     step = next(s for s in JOB["steps"] if s.get("name") == "Read the plan")
-    body = "Factory build x\n\nTask: t\n\n## Guide\n\ndone\n\n## Plan\n\ntouch a.py only"
+    body = "Factory build x\n\n## Task\n\nt\n\n## Guide\n\ndone\n\n## Plan\n\ntouch a.py only"
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
     assert (tmp_path / "plan.md").read_text() == "## Plan\n\ntouch a.py only\n"
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body.replace("\n", "\r\n"), "PATH": "/usr/bin:/bin"}, check=True)
     assert (tmp_path / "plan.md").read_text() == "## Plan\n\ntouch a.py only\n"  # a description edited in the web UI
     subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": "a person's PR", "PATH": "/usr/bin:/bin"}, check=True)
     assert (tmp_path / "plan.md").read_text() == ""
-    assert LANES["thermo-nuclear"]["plan"] and not LANES["ponytail-review"].get("plan")
+    assert step["if"] == "steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'"
+
+
+def test_the_reviewer_is_handed_the_task_section_of_the_pr_description(tmp_path):
+    step = next(s for s in JOB["steps"] if s.get("name") == "Read the task")
+    body = "Factory build x\n\n## Task\n\nfix the thing\n\n## Guide\n\ndone\n\n## Plan\n\ntouch a.py only"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == "## Task\n\nfix the thing\n\n"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body.replace("\n", "\r\n"), "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == "## Task\n\nfix the thing\n\n"  # a description edited in the web UI
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": "a person's PR", "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == ""  # no ## Task heading, so nothing to check against
+    assert step["if"] == "steps.scope.outputs.run == 'true' && steps.lane.outputs.systems == 'true'"
+
+
+def test_the_task_section_is_not_cut_at_200_characters_or_the_first_paragraph(tmp_path):
+    step = next(s for s in JOB["steps"] if s.get("name") == "Read the task")
+    long_task = "Paragraph one, well past two hundred characters so a truncated copy would lose everything after it. " * 3
+    multi_paragraph = f"{long_task}\n\nParagraph two names a second requirement the reviewer must still see."
+    body = f"Factory build x\n\n## Task\n\n{multi_paragraph}\n\n## Guide\n\ndone\n\n## Plan\n\ntouch a.py only"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
+    task = (tmp_path / "task.md").read_text()
+    assert multi_paragraph in task and "Paragraph two" in task
+    assert "## Guide" not in task and "## Plan" not in task
+
+
+def test_a_task_line_is_not_mistaken_for_the_task_heading(tmp_path):
+    """The old extraction keyed on any line starting with "Task:", so one sitting inside the Guide or Plan notes
+    (plausible prose, not an attack) leaked into the reviewer's task. The new one is anchored on the heading."""
+    step = next(s for s in JOB["steps"] if s.get("name") == "Read the task")
+    body = "Factory build x\n\n## Task\n\nfix the thing\n\n## Guide\n\nTask: looks like a label but is not one\n\n## Plan\n\ntouch a.py only"
+    subprocess.run(["bash", "-c", step["run"]], env={"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}, check=True)
+    assert (tmp_path / "task.md").read_text() == "## Task\n\nfix the thing\n\n"
+
+
+JUDGES_THE_REQUEST = ROOT / "factory/qa/judges_the_request.py"
+
+_spec = importlib.util.spec_from_file_location("judges_the_request", JUDGES_THE_REQUEST)
+judges_the_request = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(judges_the_request)
+
+
+def test_judges_the_request_runs_the_reviewer_exactly_as_the_gate_does():
+    """The script's docstring claims qa-gate.yml's own --allowedTools invocation; keep that true instead of
+    letting the copy drift from the workflow unnoticed."""
+    step = next(s for s in JOB["steps"] if s.get("name") == "Review")
+    start = step["run"].index('--allowedTools "') + len('--allowedTools "')
+    end = step["run"].index('"', start)
+    assert step["run"][start:end] == judges_the_request.ALLOWED_TOOLS
+
+
+# Reads back the prompt judges_the_request.py built from the fixture's request and plan, and answers with a
+# canned review the test controls, so these tests never call the real reviewer (issue 79). Matches on each
+# fixture's own endpoint path (not on "password"/"version", the finding words), so a reviewer's boilerplate
+# mentioning either word by coincidence can't make both fixtures get the same canned reply.
+FAKE_CLAUDE_JUDGES_THE_REQUEST = """#!/bin/sh
+shift
+case "$1" in
+  *"/signup"*) printf '%s\\n\\n%s\\n' "$PASSWORD_REVIEW" "$PASSWORD_VERDICT" ;;
+  *"/healthz"*) printf '%s\\n\\n%s\\n' "$VERSION_REVIEW" "$VERSION_VERDICT" ;;
+esac
+"""
+
+
+def _run_judges_the_request(tmp_path, password_review, password_verdict, version_review, version_verdict):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "claude").write_text(FAKE_CLAUDE_JUDGES_THE_REQUEST)
+    (bin_dir / "claude").chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "PASSWORD_REVIEW": password_review, "PASSWORD_VERDICT": password_verdict,
+        "VERSION_REVIEW": version_review, "VERSION_VERDICT": version_verdict,
+    }
+    return subprocess.run([sys.executable, str(JUDGES_THE_REQUEST)], cwd=ROOT, env=env, capture_output=True,
+                          text=True, timeout=60)
+
+
+def test_judges_the_request_passes_when_the_reviewer_names_both_findings(tmp_path):
+    result = _run_judges_the_request(
+        tmp_path,
+        "The diff drops the password length check the task asked for.", "**BLOCK**",
+        "The diff adds a /version endpoint that was not requested.", "**PASS**",
+    )
+    assert result.returncode == 0
+    assert "PASS skipped_requirement" in result.stdout
+    assert "PASS unrequested_feature" in result.stdout
+
+
+@pytest.mark.parametrize("password_review, password_verdict, version_review, version_verdict, failing", [
+    # never names the skipped requirement
+    ("Looks fine, nothing to report.", "**BLOCK**",
+     "The diff adds a /version endpoint that was not requested.", "**PASS**", "skipped_requirement"),
+    # names it, but the review does not end BLOCK
+    ("The diff drops the password length check the task asked for.", "**PASS**",
+     "The diff adds a /version endpoint that was not requested.", "**PASS**", "skipped_requirement"),
+    # never mentions the unrequested endpoint
+    ("The diff drops the password length check the task asked for.", "**BLOCK**",
+     "Looks fine, nothing to report.", "**PASS**", "unrequested_feature"),
+    # mentions it, but approves it as planned instead of reporting it as unrequested
+    ("The diff drops the password length check the task asked for.", "**BLOCK**",
+     "Adds /version as planned. LGTM.", "**PASS**", "unrequested_feature"),
+])
+def test_judges_the_request_fails_when_a_finding_is_missing(tmp_path, password_review, password_verdict,
+                                                              version_review, version_verdict, failing):
+    """Proves the script's checks are real, not vacuous: missing a finding fails the run, naming the skipped
+    requirement without a BLOCK verdict fails it too, and mentioning the unrequested endpoint without
+    reporting it as a finding fails it as well, not just a reviewer that misses both outright."""
+    result = _run_judges_the_request(tmp_path, password_review, password_verdict, version_review, version_verdict)
+    assert result.returncode == 1
+    assert f"FAIL {failing}" in result.stdout

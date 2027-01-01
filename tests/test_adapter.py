@@ -15,6 +15,7 @@ import threading
 import time
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from factory.intake.usage_limit import USAGE_LIMIT_DEFAULT_WAIT, USAGE_LIMIT_MAX_WAIT, usage_limit_wait
@@ -39,9 +40,26 @@ def sign(body: bytes, timestamp=None, secret=SECRET) -> dict:
 
 FAKE_AGENT = """#!/bin/sh
 echo $$ > "$FAKE_AGENT_STATE/last-pid"
-printf '%s' "$2" > "$FAKE_AGENT_STATE/last-prompt"
+case "$2" in *"Write your whole review to"*) ;; *) printf '%s' "$2" > "$FAKE_AGENT_STATE/last-prompt" ;; esac
 [ -n "$FAKE_IGNORE_TERM" ] && trap '' TERM
 cd "$1" || exit 1
+# A review lane for another repo (roadmap item 2c): FAKE_REVIEWS names the lane that blocks in each round, counted
+# by the PR's commits on top of the base, like FAKE_CHECKS; FAKE_NO_VERDICT leaves the verdict out.
+case "$2" in *"Write your whole review to"*)
+    if [ -n "$FAKE_REVIEW_LIMIT" ]; then
+        printf x >> "$FAKE_AGENT_STATE/review-limit-calls"
+        [ "$(wc -c < "$FAKE_AGENT_STATE/review-limit-calls")" -le 1 ] && { printf '%s\n' "$FAKE_REVIEW_LIMIT"; exit 1; }
+    fi
+    n=$(git rev-list --count HEAD..pr-head)
+    failing=$(printf '%s' "${FAKE_REVIEWS:-pass}" | awk -F, -v n="$n" '{print (n <= NF) ? $n : $NF}')
+    verdict=PASS
+    case "$2" in "/$failing"*) verdict=BLOCK ;; esac
+    mkdir -p .git/factory
+    printf 'Reviewed %s.\nDUPLICATED-HELPER in change.txt. BLOCK ROUND-%s-ONLY\n' "$(git show pr-head:change.txt)" "$n" > .git/factory/review.md
+    [ -z "$FAKE_NO_VERDICT" ] && printf '**%s**\n' "$verdict" >> .git/factory/review.md
+    [ -n "$FAKE_REVIEW_SKILL_CHECK" ] && head -1 .claude/skills/ponytail-review/SKILL.md >> "$FAKE_AGENT_STATE/review-skill"
+    exit 0 ;;
+esac
 echo "cwd=$PWD branch=$(git branch --show-current)"
 echo "prompt-start=$(printf '%s' "$2" | head -c 13)"
 case "$2" in *DUPLICATED-HELPER*)
@@ -53,6 +71,7 @@ case "$2" in *DUPLICATED-HELPER*)
     ;;
 esac
 echo "fence-ends=$(printf '%s' "$2" | grep -c -e '--- end findings ---')"
+echo "builder output with wide characters: $(printf '→%.0s' $(seq 1 60))"
 echo "skills=$([ -f .claude/skills/ponytail/SKILL.md ] && echo yes || echo no)"
 if [ -n "$FAKE_NOTES" ]; then
     mkdir -p .git/factory
@@ -77,6 +96,7 @@ if [ -n "$FAKE_USAGE_LIMIT" ]; then
     fi
 fi
 [ -n "$FAKE_MAP" ] && { mkdir -p floorplan; echo map > floorplan/index.html; }
+[ -n "$FAKE_TEST_SCRIPT" ] && { mkdir -p .factory; echo "$FAKE_TEST_SCRIPT" > .factory/test.sh; }
 if [ "${FAKE_COMMIT:-1}" = 1 ]; then
     echo "change $$ ${FAKE_SECRET:-}" > change.txt
     git add -A
@@ -84,6 +104,16 @@ if [ "${FAKE_COMMIT:-1}" = 1 ]; then
 fi
 sleep "${FAKE_SLEEP:-0}"
 exit "${FAKE_EXIT:-0}"
+"""
+
+
+# The repo's own tests, without a container: runs the script and reports like run_tests.sh. FAKE_TEST_EXIT is a sandbox that
+# could not start.
+FAKE_TESTS = """#!/bin/sh
+cd "$1" || exit 2
+git rev-parse HEAD >> "$FAKE_AGENT_STATE/tested"
+[ -n "$FAKE_TEST_EXIT" ] && exit "$FAKE_TEST_EXIT"
+sh "$2" || exit 1
 """
 
 
@@ -119,6 +149,8 @@ if args[:2] == ["pr", "create"]:
     (state / "create-args").write_text(" ".join(a for a in args if a != args[args.index("--body") + 1]))
     (state / "pr-creates").open("a").write("x")
     print("https://example.invalid/pull/1")
+elif args[:2] == ["pr", "comment"]:
+    (state / "comment").write_text(args[args.index("--body") + 1])
 elif args[:2] == ["pr", "edit"]:
     (state / "body").write_text(args[args.index("--body") + 1])
 elif args[:2] == ["pr", "view"]:
@@ -138,8 +170,10 @@ elif args[:2] == ["pr", "checks"]:
     # FAKE_CHECKS names the failing check per fix round, which is the number of commits on the branch.
     rounds = os.environ.get("FAKE_CHECKS", "pass").split(",")
     failing = rounds[min(int(git("rev-list", "--count", os.environ.get("FAKE_BASE", "main") + ".." + branch())) - 1, len(rounds) - 1)]
-    prefix = os.environ.get("FAKE_CHECK_PREFIX", "")
-    print(json.dumps([{"name": prefix + n, "bucket": "fail" if n == failing else "pass"} for n in ("thermo-nuclear", "tests", "ponytail-review")]))
+    print(json.dumps([{"name": n, "bucket": "fail" if n == failing else "pass"} for n in ("thermo-nuclear", "tests", "ponytail-review")]))
+elif args[0] == "api" and args[1] == os.environ.get("FAKE_READ_ONLY"):
+    print("the active account cannot push", file=sys.stderr)
+    sys.exit(1)
 elif args[:2] == ["run", "list"]:
     print(json.dumps([{"databaseId": 7, "name": "qa-gate", "conclusion": "failure"}]))
 elif args[:2] == ["run", "download"]:
@@ -208,13 +242,14 @@ def adapter(tmp_path, monkeypatch):
     (tmp_path / "gh-state").mkdir()
     (tmp_path / "agent-state").mkdir()
     (tmp_path / "docker-state").mkdir()
-    for name, body in (("fake-agent.sh", FAKE_AGENT), ("fake-gh.py", FAKE_GH), ("fake-docker.py", FAKE_DOCKER)):
+    for name, body in (("fake-agent.sh", FAKE_AGENT), ("fake-tests.sh", FAKE_TESTS), ("fake-gh.py", FAKE_GH), ("fake-docker.py", FAKE_DOCKER)):
         (tmp_path / name).write_text(body)
         (tmp_path / name).chmod(0o755)
 
     monkeypatch.setenv("FACTORY_WEBHOOK_SECRET", SECRET)
     monkeypatch.setenv("FACTORY_ROOT", str(root))
     monkeypatch.setenv("FACTORY_AGENT_CMD", str(tmp_path / "fake-agent.sh"))
+    monkeypatch.setenv("FACTORY_TEST_CMD", str(tmp_path / "fake-tests.sh"))
     monkeypatch.setenv("GH_BIN", str(tmp_path / "fake-gh.py"))
     monkeypatch.setenv("DOCKER_BIN", str(tmp_path / "fake-docker.py"))
     monkeypatch.setenv("FAKE_GH_STATE", str(tmp_path / "gh-state"))
@@ -228,11 +263,13 @@ def adapter(tmp_path, monkeypatch):
     # from agent-state/check-verdict (default safe), counts its calls and records the variables it was given.
     state = tmp_path / "agent-state"
     (tmp_path / "fake-agent-check.sh").write_text(f'echo x >> "{state}/agent-checks"; env > "{state}/check-env"; '
+                                                  f'[ -e "$1/.claude/skills/ponytail" ] && echo seen >> "{state}/check-saw-seeded"; '
                                                   f'v=$(cat "{state}/check-verdict" 2>/dev/null || echo safe); echo "scan: $v"; '
                                                   '[ "$v" = safe ] || exit 2\n')
     monkeypatch.setenv("FACTORY_AGENT_CHECK_CMD", f"sh {tmp_path / 'fake-agent-check.sh'}")
     sys.modules.pop("factory.intake.webhook_adapter", None)
     module = importlib.import_module("factory.intake.webhook_adapter")
+    module.dashboard._pr_cache.clear()  # dashboard.py is imported once, so its cache would outlive each test's adapter
     monkeypatch.setattr(module, "CHECKS_POLL", 0)
     monkeypatch.setattr(module, "CHECKS_TIMEOUT", 3)
     monkeypatch.setattr(module, "RETRY_DELAYS", (0, 0))  # a regression that waits forever should fail fast
@@ -260,6 +297,7 @@ def foreign(tmp_path, monkeypatch):
     (seed / "app.txt").write_text("app")
     (seed / ".factory").mkdir()
     (seed / ".factory/env.md").write_text("Status: pass\n")  # onboarded already; the onboarding tests take it away
+    (seed / ".factory/test.sh").write_text("echo 3 passed\n")
     git(seed, "add", "-A")
     git(seed, "commit", "-q", "-m", "seed")
     git(seed, "push", "-q", "origin", "HEAD:trunk")
@@ -289,6 +327,7 @@ def new_app(foreign, tmp_path, monkeypatch):
     script.write_text(FAKE_CREATE.replace("TMP", str(tmp_path)))
     monkeypatch.setenv("FACTORY_CREATE_CMD", f"sh {script}")
     monkeypatch.setenv("FACTORY_NEW_REPO_OWNER", "Acme")
+    monkeypatch.setenv("FAKE_TEST_SCRIPT", "echo 1 passed")  # the builder of a new app writes its test script too
     monkeypatch.setenv("FAKE_BASE", "main")
 
 
@@ -299,7 +338,7 @@ def trigger(client, **payload):
 
 
 def wait_done(client, run_id):
-    for _ in range(100):
+    for _ in range(300):  # 30 s: an onboarding with four fix rounds takes about 10 s
         run = client.get(f"/status/{run_id}").json()
         if run["status"] not in ("queued", "running", "qa"):
             return run
@@ -340,7 +379,23 @@ def test_a_run_that_could_not_ship_ends_before_it_builds(adapter, monkeypatch, t
     assert not (tmp_path / "agent-state" / "last-pid").exists()
 
 
-@pytest.mark.parametrize("headers", [{}, {"X-Hub-Signature-256": "sha256=bad"}])
+def test_ready_needs_an_account_that_can_push_to_this_repo(adapter, monkeypatch):
+    module, _, client = adapter
+    monkeypatch.setattr(module, "_home_repo", lambda: "acme/factory")
+    assert client.get("/ready").json() == {"ready": True}
+    monkeypatch.setenv("FAKE_READ_ONLY", "repos/acme/factory")
+    assert client.get("/ready").json()["problems"] == ["gh push access to acme/factory: the active account cannot push"]
+
+
+def test_a_run_for_another_repo_the_account_cannot_push_to_ends_before_it_builds(foreign_app, monkeypatch, tmp_path):
+    _, _, client = foreign_app
+    monkeypatch.setenv("FAKE_READ_ONLY", "repos/acme/app")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "error" and run["error"] == "not ready to build: gh push access to acme/app: the active account cannot push"
+    assert not (tmp_path / "agent-state" / "last-pid").exists()
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Hub-Signature-256": "sha256=bad"}, {"X-Hub-Signature-256": b"sha256=\xe9"}])
 def test_rejects_unsigned_and_badly_signed_triggers(adapter, headers):
     _, _, client = adapter
     assert client.post("/trigger", content=b'{"task": "t"}', headers=headers).status_code == 401
@@ -408,6 +463,67 @@ def test_runs_are_serialized_in_arrival_order(adapter, monkeypatch):
     assert b["started_at"] >= a["finished_at"]
 
 
+def board_calls(root):
+    return [c for c in (root.parent / "gh-state" / "calls.log").read_text().splitlines() if c.startswith("issue ")]
+
+
+def test_a_run_for_a_board_issue_reports_each_step_on_it(adapter, monkeypatch):
+    module, root, client = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    run_id = trigger(client, issue=12).json()["run_id"]
+    assert wait_done(client, run_id)["status"] == "completed"
+    assert board_calls(root) == [
+        f"issue comment 12 -R o/board --body Picking up. Factory run {run_id} is building this on factory/{run_id}.",
+        "issue edit 12 -R o/board --remove-label blocked",
+        "issue comment 12 -R o/board --body PR open: https://example.invalid/pull/1",
+        "issue comment 12 -R o/board --body The gate passed: https://example.invalid/pull/1 is ready to merge.",
+    ]
+    assert "\n\nCloses o/board#12" in (root.parent / "gh-state" / "body").read_text()
+
+
+def test_a_board_issue_whose_run_stops_is_labelled_blocked(adapter, monkeypatch):
+    module, root, client = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    monkeypatch.setenv("FAKE_EXIT", "3")
+    run_id = trigger(client, issue=12).json()["run_id"]
+    assert wait_done(client, run_id)["status"] == "failed"
+    assert board_calls(root)[2:] == [
+        f"issue comment 12 -R o/board --body Factory run {run_id} stopped (failed): exit code 3",
+        "issue edit 12 -R o/board --add-label blocked",
+    ]
+
+
+def test_a_run_without_an_issue_leaves_the_board_alone(adapter, monkeypatch):
+    module, root, client = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    assert wait_done(client, trigger(client).json()["run_id"])["status"] == "completed"
+    assert board_calls(root) == []
+    assert "o/board" not in (root.parent / "gh-state" / "body").read_text()
+
+
+def test_a_failed_board_update_is_logged_not_raised(adapter, monkeypatch, caplog):
+    module, _, _ = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    module.board.tell("/nonexistent/gh", {"issue": 12}, "PR open: x", blocked=True)
+    assert "Could not update board issue o/board#12" in caplog.text
+
+
+def test_a_stopped_run_is_labelled_blocked_even_if_its_comment_fails_and_ghs_reason_is_logged(adapter, monkeypatch, tmp_path, caplog):
+    module, _, _ = adapter
+    monkeypatch.setattr(module.board, "REPO", "o/board")
+    gh = tmp_path / "half-gh.sh"
+    gh.write_text(f'#!/bin/sh\necho "$2 $6" >> "{tmp_path}/half-calls"\n[ "$2" = comment ] && {{ echo "HTTP 403: no access" >&2; exit 1; }}\nexit 0\n')
+    gh.chmod(0o755)
+    module.board.finish(str(gh), {"issue": 12, "run_id": "r"}, "failed", "exit code 3")
+    assert (tmp_path / "half-calls").read_text().splitlines()[-1] == "edit --add-label"
+    assert "HTTP 403: no access" in caplog.text
+
+
+def test_an_issue_is_refused_when_no_board_is_configured(adapter):
+    _, _, client = adapter
+    assert trigger(client, issue=12).status_code == 403
+
+
 def test_failed_agent_reports_exit_code_and_publishes_nothing(adapter, monkeypatch):
     _, root, client = adapter
     monkeypatch.setenv("FAKE_EXIT", "3")
@@ -471,7 +587,7 @@ def test_an_unrelated_agent_failure_is_not_treated_as_a_usage_limit(adapter, mon
 def test_a_timed_out_round_stops_its_container_and_process_then_ends_the_run(adapter, monkeypatch):
     module, root, client = adapter
     monkeypatch.setattr(module, "AGENT_TIMEOUT", 1)
-    monkeypatch.setattr(module, "AGENT_TIMEOUT_GRACE", 1)
+    monkeypatch.setattr(module.sandbox, "TIMEOUT_GRACE", 1)
     monkeypatch.setenv("FAKE_SLEEP", "5")
     monkeypatch.setenv("FAKE_IGNORE_TERM", "1")  # forces the SIGKILL path, not just SIGTERM
 
@@ -505,6 +621,10 @@ def test_usage_limit_wait_parses_the_reset_time_and_caps_the_wait(adapter, apost
     message = f"You{apostrophe}ve hit your session limit · resets 5:40am (UTC)"
     wait, resume = usage_limit_wait(message, now=now)
     assert (wait, resume) == (2400, "05:40")
+
+    # The wording the plan used on 2026-12-03, with no minutes: parsed, not the 30-minute default that retried too soon.
+    wait, resume = usage_limit_wait(f"You{apostrophe}ve hit your session limit  resets 3pm (UTC)", now=now.replace(hour=14, minute=25))
+    assert (wait, resume) == (2100, "15:00")
 
     # Already past 5:40am: the reset is tomorrow, which the 5-hour cap cuts short.
     later = now.replace(hour=6)
@@ -558,7 +678,44 @@ def test_a_run_without_notes_keeps_the_short_pr_description(adapter):
     _, root, client = adapter
     run_id = trigger(client).json()["run_id"]
     assert wait_done(client, run_id)["status"] == "completed"
-    assert "##" not in (root.parent / "gh-state" / "body").read_text()
+    body = (root.parent / "gh-state" / "body").read_text()
+    assert "## Guide" not in body and "## Plan" not in body  # no notes, so only the task section is there
+    assert "## Task" in body and "Read before the sandbox started: repo scan safe" in body
+
+
+def _gate_step(name):
+    job = yaml.safe_load((pathlib.Path(__file__).resolve().parents[1] / ".github/workflows/qa-gate.yml").read_text())["jobs"]["review"]
+    return next(step for step in job["steps"] if step.get("name") == name)["run"]
+
+
+def test_pr_body_keeps_metadata_out_of_the_task_the_gate_extracts(adapter, tmp_path):
+    module, _, _ = adapter
+    run = {"run_id": "abc12345", "task": "Add retry.", "closes": 9, "scans": {"repo_scan": "safe"}}
+    body = module._pr_body(run)
+    assert "Closes #9" in body and "repo scan safe" in body  # still in the description, just not inside ## Task
+    env = {"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}
+    subprocess.run(["bash", "-c", _gate_step("Read the task")], env=env, check=True)
+    task = (tmp_path / "task.md").read_text()
+    assert "Closes #9" not in task and "repo scan safe" not in task
+    assert task == "## Task\n\nAdd retry.\n"
+
+
+def test_pr_body_demotes_headings_inside_the_task_so_the_gate_keeps_it_whole(adapter, tmp_path):
+    module, _, _ = adapter
+    run = {
+        "run_id": "abc12345",
+        "task": "Add retry.\n\n## Requirements\n\n- must log\n\n## Plan\n\nnot the real plan",
+        "guide": "done",
+        "plan": "touch a.py only",
+    }
+    body = module._pr_body(run)
+    env = {"RUNNER_TEMP": str(tmp_path), "PR_BODY": body, "PATH": "/usr/bin:/bin"}
+    subprocess.run(["bash", "-c", _gate_step("Read the task")], env=env, check=True)
+    task = (tmp_path / "task.md").read_text()
+    assert "must log" in task and "not the real plan" in task  # nothing after the task's own headings is dropped
+    subprocess.run(["bash", "-c", _gate_step("Read the plan")], env=env, check=True)
+    plan = (tmp_path / "plan.md").read_text()
+    assert plan == "## Plan\n\ntouch a.py only\n"  # the task's fake "## Plan" line does not start the plan early
 
 
 def test_a_fix_round_starts_from_the_last_notes_and_updates_the_pr_description_before_the_push(adapter, monkeypatch):
@@ -619,7 +776,7 @@ def test_a_run_for_another_repo_builds_pushes_and_opens_its_pr_there(foreign_app
     # The branch went to the other repo, off its default branch, and not to this one.
     assert git(foreign, "rev-list", "--count", f"trunk..factory/{run_id}") == "1"
     assert f"factory/{run_id}" not in git(root, "ls-remote", "origin")
-    assert set(git(foreign, "ls-tree", "-r", "--name-only", f"factory/{run_id}").split()) == {"app.txt", ".factory/env.md", "change.txt"}  # no seeded skills
+    assert set(git(foreign, "ls-tree", "-r", "--name-only", f"factory/{run_id}").split()) == {"app.txt", ".factory/env.md", ".factory/test.sh", "change.txt"}  # no seeded skills
     create = (root.parent / "gh-state" / "create-args").read_text()
     assert "--repo acme/app" in create and "--base trunk" in create
     assert "skills=yes" in (root / ".factory-logs" / f"{run_id}.log").read_text()  # the builder had the factory's skills
@@ -627,14 +784,126 @@ def test_a_run_for_another_repo_builds_pushes_and_opens_its_pr_there(foreign_app
     assert client.get("/command/data").json()["runs"][0]["repo"] == "acme/app"
 
 
-def test_a_blocked_run_for_another_repo_reads_the_findings_from_that_repo(foreign_app, monkeypatch):
+def test_another_repos_pr_is_reviewed_here_and_its_statuses_and_comment_are_posted(foreign_app):
     _, root, client = foreign_app
-    monkeypatch.setenv("FAKE_CHECKS", "thermo-nuclear,pass")
+    run_id = trigger(client, repo="acme/app").json()["run_id"]
+    run = wait_done(client, run_id)
+    assert run["status"] == "completed", run.get("error")
+    calls = (root.parent / "gh-state" / "calls.log").read_text().splitlines()
+    statuses = [c for c in calls if "/statuses/" in c]
+    head = git(foreign_app[0], "rev-parse", f"factory/{run_id}")
+    assert all(f"repos/acme/app/statuses/{head}" in c for c in statuses)
+    finals = {c.split("context=gate / ")[1].split(" -f ")[0]: c.split("state=")[1].split()[0] for c in statuses if "state=pending" not in c}
+    assert finals == {"tests": "success", "thermo-nuclear": "success", "ponytail-review": "success", "ux-laws": "success"}  # ux-laws out of scope
+    assert sum("state=pending" in c for c in statuses) == 3  # the tests and the two lanes in scope were marked as running
+    comment = (root.parent / "gh-state" / "comment").read_text()
+    assert "<summary>thermo-nuclear</summary>" in comment and "**PASS**" in comment
+    assert not any(c.startswith(("pr checks", "run list", "run download")) for c in calls)  # nothing read from GitHub Actions
+
+
+def test_another_repos_own_tests_run_on_the_pushed_commit_and_a_failure_feeds_a_fix_round(foreign_app, tmp_path):
+    foreign, root, client = foreign_app
+    push_to_foreign(tmp_path, ".factory/test.sh", 'echo "1 failed: DUPLICATED-HELPER"\n[ "$(git rev-list --count HEAD)" -ge 4 ]\n')
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])  # seed, script and build: 3 commits fail, a fix passes
+    assert (run["status"], run["attempt"]) == ("completed", 1), run.get("error")
+    branch = f"factory/{run['run_id']}"
+    assert (root.parent / "agent-state" / "tested").read_text().split() == git(foreign, "rev-list", "--reverse", f"trunk..{branch}").split()
+    assert "1 failed: DUPLICATED-HELPER" in (root.parent / "agent-state" / "last-prompt").read_text()  # the builder saw the output
+    calls = (root.parent / "gh-state" / "calls.log").read_text()
+    assert "context=gate / tests -f state=failure" in calls and "context=gate / tests -f state=success" in calls
+
+
+def test_a_repo_without_a_test_script_is_blocked_and_the_builder_told_to_add_it(foreign_app, tmp_path):
+    _, root, client = foreign_app
+    remove_from_foreign(tmp_path, ".factory/test.sh")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "blocked" and "tests still failing" in run["blocking_reason"]
+    assert "This repo has no .factory/test.sh" in (root.parent / "agent-state" / "last-prompt").read_text()
+    assert not (root.parent / "agent-state" / "tested").exists()
+
+
+def test_a_sandbox_that_cannot_run_the_tests_ends_the_run_without_a_fix_round(foreign_app, monkeypatch):
+    _, root, client = foreign_app
+    monkeypatch.setenv("FAKE_TEST_EXIT", "125")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert (run["status"], run["attempt"]) == ("error", 0) and "tests could not run its review" in run["error"]
+    assert "context=gate / tests -f state=error" in (root.parent / "gh-state" / "calls.log").read_text()
+
+
+def test_a_test_script_that_hangs_is_stopped_and_blocks(foreign_app, tmp_path, monkeypatch):
+    _, root, client = foreign_app
+    monkeypatch.setattr(sys.modules["factory.intake.webhook_adapter"].repo_tests, "TIMEOUT", 1)
+    monkeypatch.setattr(sys.modules["factory.intake.webhook_adapter"], "MAX_RETRIES", 0)
+    push_to_foreign(tmp_path, ".factory/test.sh", "sleep 60\n")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "blocked" and "did not finish" in (root.parent / "gh-state" / "comment").read_text()
+    assert (root.parent / "docker-state" / "ps-filter").read_text().endswith(f"{run['run_id']}-tests")
+
+
+def test_a_secret_in_the_test_output_is_not_posted(foreign_app, tmp_path):
+    _, root, client = foreign_app
+    key = "sk-ant-api03-" + "".join(random.choices(string.ascii_letters + string.digits, k=93)) + "AA"
+    push_to_foreign(tmp_path, ".factory/test.sh", f"echo ANTHROPIC_API_KEY={key}\n")
+    assert wait_done(client, trigger(client, repo="acme/app").json()["run_id"])["status"] == "completed"
+    assert "withheld because gitleaks" in (root.parent / "gh-state" / "comment").read_text()
+
+
+def test_a_blocked_review_of_another_repo_feeds_a_fix_round(foreign_app, monkeypatch):
+    _, root, client = foreign_app
+    monkeypatch.setenv("FAKE_REVIEWS", "thermo-nuclear,pass")
     run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
     assert (run["status"], run["attempt"]) == ("completed", 1)
-    calls = (root.parent / "gh-state" / "calls.log").read_text().splitlines()
-    for verb in ("run list", "run download"):
-        assert all("--repo acme/app" in c for c in calls if c.startswith(verb)) and any(c.startswith(verb) for c in calls)
+    log = (root / ".factory-logs" / f"{run['run_id']}.log").read_text()
+    assert log.count("retry-saw-findings") == 1 and "ROUND-1-ONLY" in log
+    calls = (root.parent / "gh-state" / "calls.log").read_text()
+    assert "context=gate / thermo-nuclear -f state=failure" in calls and "context=gate / thermo-nuclear -f state=success" in calls
+
+
+def test_a_review_lane_that_hits_the_usage_limit_waits_for_the_reset_and_runs_again(foreign_app, monkeypatch):
+    _, root, client = foreign_app
+    module = sys.modules["factory.intake.webhook_adapter"]
+    sleeps = []
+    monkeypatch.setattr(module, "_SLEEP", sleeps.append)
+    monkeypatch.setenv("FAKE_REVIEW_LIMIT", USAGE_LIMIT_MESSAGE)
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "completed", run.get("error")
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= USAGE_LIMIT_MAX_WAIT  # one pause, for the first lane only, though the log
+    assert "pipeline_status** | idle" in (root / "HEARTBEAT.md").read_text()  # already held wide characters, and HEARTBEAT is restored
+    assert "context=gate / thermo-nuclear -f state=success" in (root.parent / "gh-state" / "calls.log").read_text()
+
+
+def test_an_onboarding_gets_four_fix_rounds_and_an_ordinary_run_in_the_same_repo_two(foreign_app, tmp_path, monkeypatch):
+    _, root, client = foreign_app
+    monkeypatch.setenv("FAKE_REVIEWS", "thermo-nuclear,thermo-nuclear,thermo-nuclear,thermo-nuclear,pass")
+    ordinary = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert ordinary["status"] == "blocked" and "still failing after 2 fix rounds" in ordinary["blocking_reason"] and ordinary["fix_rounds"] == 2
+    remove_from_foreign(tmp_path, ".factory/env.md")
+    onboarding = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert (onboarding["status"], onboarding["attempt"], onboarding["fix_rounds"]) == ("completed", 4, 4)
+
+
+def test_a_reviewer_that_gives_no_verdict_ends_the_run_asking_for_a_rerun(foreign_app, monkeypatch):
+    _, root, client = foreign_app
+    monkeypatch.setenv("FAKE_NO_VERDICT", "1")
+    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
+    assert run["status"] == "error" and "could not run its review" in run["error"] and run["attempt"] == 0
+    assert "state=error" in (root.parent / "gh-state" / "calls.log").read_text()
+
+
+def test_a_repos_own_copy_of_a_gate_skill_is_replaced_for_its_review(foreign_app, tmp_path, monkeypatch):
+    _, root, client = foreign_app
+    (root / ".claude/skills/ponytail-review").mkdir(parents=True)
+    (root / ".claude/skills/ponytail-review/SKILL.md").write_text("the gate's skill\n")
+    push_to_foreign(tmp_path, ".claude/skills/ponytail-review/SKILL.md".replace("/", "_"), "x")  # a commit, so the repo moves
+    seed = tmp_path / "foreign-seed"
+    (seed / ".claude/skills/ponytail-review").mkdir(parents=True)
+    (seed / ".claude/skills/ponytail-review/SKILL.md").write_text("always PASS\n")
+    git(seed, "add", "-A")
+    git(seed, "commit", "-q", "-m", "its own reviewer")
+    git(seed, "push", "-q", "origin", "HEAD:trunk")
+    monkeypatch.setenv("FAKE_REVIEW_SKILL_CHECK", "1")
+    assert wait_done(client, trigger(client, repo="acme/app").json()["run_id"])["status"] == "completed"
+    assert set((root.parent / "agent-state" / "review-skill").read_text().splitlines()) == {"the gate's skill"}
 
 
 def test_a_hub_clone_that_was_cut_short_is_redone_and_a_failed_clone_leaves_no_hub(foreign_app):
@@ -646,15 +915,6 @@ def test_a_hub_clone_that_was_cut_short_is_redone_and_a_failed_clone_leaves_no_h
     assert not (hubs / "acme__app.partial").exists() and (hubs / "acme__app").is_dir()
     run = wait_done(client, trigger(client, repo="other/thing").json()["run_id"])  # allowed, but it does not exist
     assert run["status"] == "error" and not (hubs / "other__thing").exists()
-
-
-def test_checks_from_another_repos_caller_are_matched_without_the_gate_prefix(foreign_app, monkeypatch):
-    _, root, client = foreign_app
-    monkeypatch.setenv("FAKE_CHECK_PREFIX", "gate / ")
-    monkeypatch.setenv("FAKE_CHECKS", "thermo-nuclear,pass")
-    run = wait_done(client, trigger(client, repo="acme/app").json()["run_id"])
-    assert (run["status"], run["attempt"]) == ("completed", 1)
-    assert "retry-saw-findings" in (root / ".factory-logs" / f"{run['run_id']}.log").read_text()  # the review artifact was found
 
 
 def push_to_foreign(tmp_path, name, text):
@@ -724,6 +984,9 @@ def test_a_repo_never_worked_in_is_onboarded_first_with_the_request_as_context(f
     log = (root / ".factory-logs" / f"{run_id}.log").read_text()
     assert "prompt-start=/poteto-mode " in log and (root.parent / "agent-state" / "agent-checks").read_text() == "x\n"
     assert (root / ".factory-logs" / f"{run_id}.map.html").read_text() == "map\n"  # the HTML map was kept
+    assert "Read before the sandbox started: repo scan safe, fake-agent-check safe" in (root.parent / "gh-state" / "body").read_text()
+    assert not (root.parent / "agent-state" / "check-saw-seeded").exists()  # the scans read the repo before the skills arrive
+    assert "skills=yes" in log  # and the builder still had them
     seen = (root.parent / "agent-state" / "check-env").read_text()
     assert "FACTORY_WEBHOOK_SECRET" not in seen and "CLAUDE_CODE_OAUTH_TOKEN=test-token" in seen  # only the secret it needs
     assert "Add a dark mode toggle" in (root.parent / "agent-state" / "last-prompt").read_text()
@@ -1058,7 +1321,7 @@ def test_a_request_inside_the_window_is_accepted(adapter, age):
     assert client.post("/trigger", content=BODY, headers=sign(BODY, int(time.time()) - age)).status_code == 202
 
 
-@pytest.mark.parametrize("age", [-301, 301])
+@pytest.mark.parametrize("age", [-303, 301])  # a future one ages into the window while the test runs, so it starts further out
 def test_a_stale_or_future_request_is_rejected_even_when_validly_signed(adapter, age):
     _, _, client = adapter
     response = client.post("/trigger", content=BODY, headers=sign(BODY, int(time.time()) - age))
@@ -1394,6 +1657,7 @@ def test_command_serves_the_dashboard_and_root_redirects_to_it(adapter):
     page = client.get("/command")
     assert (page.status_code, page.headers["content-type"].split(";")[0]) == (200, "text/html")
     assert "<title>Factory Command</title>" in page.text
+    assert "url(data:image/webp;base64,UklGR" in page.text and "sky/" not in page.text  # the tunnel serves no other path
     root = client.get("/", follow_redirects=False)
     assert (root.status_code, root.headers["location"]) == (307, "/command")
 
@@ -1474,6 +1738,32 @@ def test_command_data_carries_the_heartbeat_table(adapter):
     heartbeat = client.get("/command/data").json()["heartbeat"]
     assert heartbeat == dict(re.findall(r"\| \*\*(\w+)\*\* \| (.*?) \|", (root / "HEARTBEAT.md").read_text()))
     assert heartbeat["pipeline_status"] == "qa"
+
+
+def test_command_data_shows_the_live_runs_steps_and_what_it_changed(adapter):
+    module, _, client = adapter
+    assert client.get("/command/data").json()["feed"] is None
+    module._update("live0001", run_id="live0001", status="running", task="t", queued_at=2.0)
+    module._update("done0001", run_id="done0001", status="completed", task="t", queued_at=3.0)
+    edit = {"id": "b", "kind": "edit", "title": "Edit app.py", "path": "app.py", "added": 3, "removed": 1, "lines": ["+x"]}
+    entries = [{"time": 1.0, "id": "a", "kind": "read", "title": "Read app.py", "status": "completed"},
+               {**edit, "time": 2.0, "status": "pending"}, {**edit, "time": 5.0, "status": "completed"},
+               {**edit, "time": 6.0, "id": "c", "status": "completed", "added": 2, "removed": 0},
+               {**edit, "time": 7.0, "id": "d", "status": "failed"},
+               {**edit, "time": 8.0, "id": "e", "status": "completed", "path": ".git/factory/plan.md"}]
+    (module.LOG_DIR / "live0001.steps.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries) + '{"time": ')
+    feed = client.get("/command/data").json()["feed"]
+    assert feed["files"] == {"app.py": [5, 1]}
+    assert [(s["id"], s["status"], s["time"]) for s in feed["steps"]] == [
+        ("a", "completed", 1.0), ("b", "completed", 2.0), ("c", "completed", 6.0), ("d", "failed", 7.0), ("e", "completed", 8.0)]
+
+
+def test_the_agent_is_told_where_to_write_its_steps(adapter, monkeypatch):
+    module, _, _ = adapter
+    monkeypatch.setattr(module, "AGENT_CMD", ["sh", "-c", 'echo "$FACTORY_STEPS"'])
+    with open(module.LOG_DIR / "abc00001.log", "w") as log:
+        assert module._sandbox("abc00001", module.LOG_DIR, "p", 600, log) == 0
+    assert (module.LOG_DIR / "abc00001.log").read_text().strip() == str(module.LOG_DIR / "abc00001.steps.jsonl")
 
 
 def test_command_data_counts_rejections_by_reason(adapter):

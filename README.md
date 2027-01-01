@@ -8,7 +8,13 @@ Standalone: it shares no code or state with `the-machine`.
 
 ## Sending work to the factory
 
-An operator sends work as a signed JSON POST to `/trigger`. See
+On the factory's Mac, `factory/intake/send.sh` shows the task, asks, then signs and sends it:
+
+```bash
+factory/intake/send.sh "Add a health-check endpoint to the intake service"   # --repo owner/name for another repo
+```
+
+Anything else, including a new app, is a signed JSON POST to `/trigger`. See
 [`factory/intake/README.md`](./factory/intake/README.md) for how a request is signed.
 
 A change to this repo (no `repo` field):
@@ -47,31 +53,32 @@ A new app (`repo` plus `"new": true`, allowed only under `FACTORY_NEW_REPO_OWNER
 | Planning | pstack `/poteto-mode` | Every build starts under `/poteto-mode`, which picks its own playbook. The `orchestrate` playbook for multi-PR work is not wired. |
 | Build | OpenHands + Claude Code + Ponytail (`factory/build/`) | Claude Code runs in an OpenHands Docker sandbox with no GitHub credentials, one run at a time. The adapter publishes the PR. Ponytail keeps each diff to the minimum needed. |
 | QA | Thermo-Nuclear, Ponytail review and tests (`factory/qa/`) | Run from main's copy of the workflow, so a PR cannot edit its own gate. A blocked PR goes back to a fresh builder up to twice, then to a human. |
-| CI | GitHub Actions | pytest on every PR. No lint or type checks yet. |
-| Deploy | TBD | Ship merged changes. |
+| CI | GitHub Actions | Tests, lint, a type check of the adapter and a secret scan on every PR. |
+| Deploy | `factory/intake/restart.sh` | For the factory itself: after a person merges, one command restarts it on the new code, and refuses while a build is in progress. Apps it builds for other repos stop at the merge; deploying them is up to each repo. |
 
 ## Ground rules
 
 - Claude Code is the only build environment. No Cursor.
 - Agents open PRs. They never push to the base branch.
-- A PR merges only after it passes the QA gate. Branch protection requires `thermo-nuclear`, `ponytail-review` and `tests`.
+- A PR merges only after it passes the QA gate. Branch protection requires `thermo-nuclear`, `ponytail-review`, `ux-laws`, `tests`, `lint` and `secrets`.
 
 See [`CLAUDE.md`](./CLAUDE.md) for the rules agents follow.
 
 ## Layout
 
 ```
-.github/workflows/                                   QA gate and tests
-.claude/skills/                                      pstack, Ponytail and the QA review skills
+.github/workflows/                                   QA gate, tests, a watchdog and the static site
+.claude/skills/                                      pstack, Ponytail, Floorplan and the QA review skills
 .claude/agents/                                      Claude Code subagents
-factory/intake/                                      Signed webhook adapter, QA failure loop
+factory/intake/                                      Signed webhook adapter, Command dashboard, QA failure loop
 factory/build/                                       OpenHands sandbox runner
 factory/qa/                                          QA gate notes
 tests/                                               Adapter and wiring tests
 infra/cloudflare-tunnel/                             Public tunnel config (no credentials)
-vendor/                                              pstack and Ponytail sources
+knowledge/systems/                                   Self-taught ledger of 111 systems topics, each proven here
+vendor/                                              pstack, Ponytail and Floorplan sources
 ```
 
 ## Status
 
-Intake, Build and QA run end to end on one Mac under launchd. Grok Bot, Deploy, lint and type checks, and multi-PR planning are not built. Each `factory/*` README lists what is open.
+Intake, Build and QA run end to end on one Mac under launchd. Deploying the factory's own changes is one command, run by hand after a merge. Grok Bot, automatic deploys, deploying the apps it builds, and multi-PR planning are not built. Each `factory/*` README lists what is open.

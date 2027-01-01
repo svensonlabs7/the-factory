@@ -6,304 +6,356 @@
 <title>Factory Command</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&family=Hanken+Grotesk:wght@400;500;600;700&display=swap">
 <style>
 :root {
-  --bg: #f3f2ee; --panel: #ffffff; --ink: #17171a; --muted: #66666c; --line: #e4e2dc; --faint: #e9e7e1;
-  --queued: #b4b2ab; --accent: #2a55d9; --ok: #1d7347; --bad: #b8321c; --on-bad: #ffffff;
-  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #111113; --panel: #1b1b1e; --ink: #ececea; --muted: #a0a0a6; --line: #2d2d31; --faint: #26262a;
-    --queued: #5c5c62; --accent: #7d9cff; --ok: #5fc48e; --bad: #ff7a63; --on-bad: #1b1b1e;
-    color-scheme: dark;  /* scrollbars and controls follow the theme */
-  }
+  color-scheme: dark;
+  --ink: #f6f5ff; --dark: #0b0b20; --lilac: #94a3ff; --lime: #e9f871; --pink: #ffaabb; --link: #c3ccff; --hair: rgba(255,255,255,.18);
+  --mono: "Azeret Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sans: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 var(--sans); }
-main { max-width: 1160px; margin: 0 auto; padding: 20px 16px 40px; display: grid; gap: 16px; }
-h1 { font: 600 20px/1.2 var(--mono); margin: 0; }
-h2, .caption { font: 400 12px/1.3 var(--mono); color: var(--muted); text-transform: lowercase; letter-spacing: .04em; margin: 0 0 12px; }
-a { color: var(--accent); }
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 16px; min-width: 0; }
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.muted { color: var(--muted); }
+[hidden] { display: none !important; }
+body { margin: 0; background: #070b1e; color: var(--ink); font: 16px/1.4 var(--sans); }
+h1, h2, h3, p, ol, ul, dl, dd { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+button { font: inherit; color: inherit; cursor: pointer; }
+a, .link { color: var(--link); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+.link { background: none; border: 0; padding: 0; min-height: 44px; text-align: left; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.mono { font-family: var(--mono); font-size: 14px; }
+.bad { color: var(--pink); font-weight: 600; }
 
-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
-#strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 0; }
-#strip div { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
-#strip dt { font: 12px var(--mono); color: var(--muted); }
-#strip dd { margin: 2px 0 0; font: 600 18px var(--mono); }
-#strip .down { background: var(--bad); border-color: var(--bad); color: var(--on-bad); }
-#strip .down dt { color: inherit; }
-#banner { background: var(--bad); color: var(--on-bad); border-radius: 6px; padding: 10px 14px; font-weight: 600; }
+/* The sky: layers in one 16:10 stage that always covers the window. It drifts unless stilled or motion is reduced. */
+#sky { position: fixed; inset: 0; overflow: hidden; container-type: size; }
+#sky > div { --h: max(100cqh, 62.5cqw); position: absolute; bottom: 0; left: calc((100cqw - 1.6 * var(--h)) / 2); width: calc(1.6 * var(--h)); height: var(--h); }
+#sky i { position: absolute; background-size: 100% 100%; }
+#sky .gas { inset: -9%; background-image: url(sky/gas.webp); animation: gas 80s ease-in-out infinite alternate; }
+#sky .rose { inset: -4%; background-image: url(sky/rose.webp); animation: rose 64s ease-in-out infinite alternate; }
+#sky .far { inset: 0 -900px 0 0; background: url(sky/far.webp); animation: drift 420s linear infinite; --tile: -900px; }
+#sky .near1 { inset: 0 -1100px 0 0; background: url(sky/near1.webp); animation: drift 260s linear infinite, twinkle 7s ease-in-out infinite; --tile: -1100px; }
+#sky .near2 { inset: 0 -1300px 0 0; background: url(sky/near2.webp); animation: drift 200s linear infinite, twinkle 11s ease-in-out -4s infinite; --tile: -1300px; }
+#sky .sun { left: 40%; top: 62%; width: 48%; height: 44%; transform-origin: 50% calc(50% + 1.18 * var(--h)); animation: sun 90s ease-in-out infinite alternate;
+  background: radial-gradient(closest-side, rgba(255,240,220,.95), rgba(255,196,140,.5) 14%, rgba(120,150,255,.2) 45%, transparent); }
+#sky .planet { inset: 0; background-image: url(sky/planet.webp); }
+#sky.still i { animation-play-state: paused; }
+@keyframes gas { from { transform: translate3d(-3.5%, 1.5%, 0) rotate(-1deg); } to { transform: translate3d(3.5%, -2%, 0) scale(1.07) rotate(1.5deg); } }
+@keyframes rose { from { transform: translate3d(3%, -2%, 0); } 50% { opacity: .72; } to { transform: translate3d(-4%, 2.5%, 0) scale(1.12) rotate(-2deg); } }
+@keyframes drift { to { transform: translate3d(var(--tile), 0, 0); } }
+@keyframes twinkle { 50% { opacity: .35; } }
+@keyframes sun { from { transform: rotate(-7deg); } to { transform: rotate(9deg); } }
 
-.fig { display: grid; gap: 16px; }
-@media (min-width: 1000px) { .fig { grid-template-columns: minmax(0, 1fr) 300px; } }
-.scroller { overflow-x: auto; padding: 4px 0 8px; }
-.week { display: grid; gap: 4px; width: max-content; }
-.day { display: flex; gap: 4px; align-items: center; }
-.day > span:first-child { position: sticky; left: 0; z-index: 1; width: 76px; flex: none; background: var(--panel); font: 12px var(--mono); color: var(--muted); }
-.cell { width: 20px; height: 20px; flex: none; border-radius: 3px; padding: 0; border: 2px solid transparent; background: none; color: var(--panel);
-  font: 600 13px/16px var(--mono); text-align: center; cursor: pointer; }
-.cell.empty { border: 1px dashed var(--line); cursor: default; }
-.cell.queued { background: var(--queued); }
-.cell.building { background: var(--ink); }
-.cell.fixing { background: linear-gradient(135deg, var(--ink) 50%, transparent 50%); border-color: var(--ink); }
-.cell.qa { border-color: var(--ink); background: repeating-linear-gradient(45deg, var(--ink) 0 2px, transparent 2px 5px); }
-.cell.passed { border-color: var(--ink); }
-.cell.merged { border-color: var(--ok); background: radial-gradient(var(--ok) 0 3px, transparent 3.5px); }
-.cell.blocked, .cell.failed { background: var(--bad); }
-.cell[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
-@media (prefers-reduced-motion: no-preference) {
-  .cell.building, .cell.fixing { animation: pulse 1.6s ease-in-out infinite; }
-  @keyframes pulse { 50% { opacity: .55; } }
-}
-.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 12px 0 0; padding: 0; list-style: none; font-size: 13px; }
-.legend li { display: flex; gap: 6px; align-items: center; }
-.legend .cell { cursor: default; }
-.counter { margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--line); font: 600 13px var(--mono); letter-spacing: .06em; }
+/* Glass. --tint is how dark a pane is: higher where links or pink text sit on it. */
+.glass { --tint: .58; background: linear-gradient(160deg, rgb(38 42 92 / var(--tint)), rgb(12 13 38 / calc(var(--tint) + .08))); border: 1px solid rgba(255,255,255,.26); border-radius: 22px;
+  box-shadow: 0 18px 50px rgba(2,3,14,.38), inset 0 1px 0 rgba(255,255,255,.32); -webkit-backdrop-filter: blur(16px) saturate(150%); backdrop-filter: blur(16px) saturate(150%); padding: 20px 24px; min-width: 0; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .glass { background: #15183a; } }
+@media (prefers-reduced-transparency: reduce) { .glass { background: #15183a; } }
+.cap { font: 400 13px/1.3 var(--mono); }
+.cap::before { content: "[ "; } .cap::after { content: " ]"; }
+.top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 20px; margin-bottom: 14px; }
 
-#detail dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 12px 0 0; font-size: 14px; }
-#detail dt { color: var(--muted); font: 12px/20px var(--mono); }
-#detail dd { margin: 0; overflow-wrap: anywhere; }
-.task { font-size: 15px; overflow-wrap: anywhere; margin: 0; }
+#app { position: relative; min-height: 100vh; padding: 24px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px; }
+#side { flex: 1 1 216px; padding: 22px 14px 14px; display: grid; gap: 18px; }
+#side h1 { font: 600 19px var(--mono); letter-spacing: -.02em; padding: 0 14px; }
+#side nav { display: grid; gap: 4px; }
+#side nav button { display: flex; justify-content: space-between; align-items: center; min-height: 46px; padding: 0 14px; border: 0; border-radius: 12px; background: none; font-size: 17px; font-weight: 600; }
+#side nav button[aria-current] { background: rgba(255,255,255,.18); }
+#side nav span { font: 400 13px var(--mono); }
+#health { padding: 0 14px; font-size: 15px; display: grid; gap: 4px; }
+#health b { font-weight: 600; }
+main { flex: 999 1 620px; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+#banner { background: var(--pink); color: var(--dark); border-radius: 14px; padding: 12px 18px; font-weight: 600; }
+#head { --tint: .42; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 14px 28px; }
+#head > div:first-child { flex: 1 1 420px; min-width: 0; }
+#task { font-size: 18px; overflow-wrap: anywhere; }
+#headline { font: 500 clamp(27px, 3vw, 42px)/1.12 var(--mono); letter-spacing: -.045em; margin-top: 4px; }
+#next { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.go { display: inline-block; background: var(--lime); color: var(--dark); font-weight: 700; text-decoration: none; padding: 11px 20px; border-radius: 24px; white-space: nowrap; }
 
-.chip { display: inline-block; font: 12px/20px var(--mono); padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; white-space: nowrap; }
-.chip.bad { border-color: var(--bad); color: var(--bad); font-weight: 600; }
-.chip.ok { color: var(--ok); }
-.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.panes { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px; }
+.wide { flex: 999 1 420px; } .narrow { flex: 1 1 320px; }
+#line { --tint: .5; padding: 18px 20px 20px; }
+#stages { display: flex; flex-wrap: wrap; gap: 10px; }
+.stage { flex: 1 1 118px; min-width: 0; min-height: 256px; padding: 16px; border-radius: 14px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.04); display: flex; flex-direction: column; gap: 14px; }
+.stage.done { background: rgba(255,255,255,.09); }
+.stage.on { flex: 6 1 250px; background: rgba(10,11,34,.52); border-color: var(--lime); box-shadow: 0 0 44px 2px rgba(233,248,113,.55); }
+.stage h3 { font: 600 15px/30px var(--mono); letter-spacing: -.03em; white-space: nowrap; display: flex; justify-content: space-between; gap: 8px; }
+.stage h3 span { background: var(--lime); color: var(--dark); font-size: 13px; line-height: 1.3; letter-spacing: 0; padding: 5px 8px; border-radius: 7px; }
+.stage > p:last-child:not(.say) { margin-top: auto; font-size: 15px; }
+.say { font-size: 18px; overflow-wrap: anywhere; }
 
-#runs ol { list-style: none; margin: 0; padding: 0; }
-#runs li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 10px 0; border-top: 1px solid var(--line); }
-#runs li:first-child { border-top: 0; }
-.pick { all: unset; cursor: pointer; display: block; min-height: 24px; border-radius: 3px; }
-.pick:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }  /* all: unset wiped the global one */
-.pick[aria-pressed="true"] b { color: var(--accent); }
-.pick b { font-family: var(--mono); margin-right: 8px; }
-.meta { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-self: end; font: 13px var(--mono); }
-.reason { grid-column: 1 / -1; margin: 0; color: var(--bad); font-weight: 600; overflow-wrap: anywhere; }
-#runs li .chips { grid-column: 1 / -1; }
-#runs li.selected { background: linear-gradient(90deg, var(--faint), transparent); }
+.files, .lanes { display: grid; gap: 10px; font-size: 15px; }
+.files li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; }
+.files li > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files i { grid-column: 1 / -1; height: 5px; background: var(--hair); } .files i::before { content: ""; display: block; height: 5px; width: var(--w); background: var(--lilac); }
+.lanes li { display: flex; align-items: center; gap: 10px; }
+.lanes li::before { content: ""; flex: 0 0 14px; height: 14px; border: 2px solid var(--ink); }
+.lanes .pass::before { background: var(--lilac); border-color: var(--lilac); } .lanes .fail::before { background: var(--pink); border-color: var(--pink); }
+.lanes .pending::before { background: var(--lime); border-color: var(--lime); }
+.lanes li > span:last-child { margin-left: auto; font-weight: 600; } .lanes .fail > span:last-child { color: var(--pink); }
 
-.side { display: grid; gap: 16px; }
-@media (min-width: 1000px) { .lower { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; } }
-.rows { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 14px; }
-.rows dd { margin: 0; font: 600 14px var(--mono); text-align: right; }
-@media (max-width: 999px) { .lower { display: grid; gap: 16px; } }
+.steps li { display: flex; gap: 16px; padding: 9px 0; font-size: 17px; line-height: 24px; }
+.steps li > :last-child { min-width: 0; overflow-wrap: anywhere; }
+.steps .mono { flex: none; line-height: 24px; } .steps .kind { width: 68px; font-weight: 600; color: var(--link); }
+#log li { border-top: 1px solid var(--hair); }
+pre { margin: 14px 0 0; border-radius: 12px; background: rgba(4,5,18,.66); padding: 14px 18px 16px; overflow-x: auto; font: 14px/1.65 var(--mono); }
+pre b { display: block; font: 15px var(--sans); color: #c9c3f0; margin-bottom: 8px; }
+pre span { display: block; color: var(--lime); } pre .cut { color: #ffb3c7; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; align-content: start; }
+#waiting li { padding: 10px 0 0; } #waiting li + li { border-top: 1px solid var(--hair); margin-top: 10px; }
+#waiting b { font-size: 17px; } #waiting p { font-size: 15px; overflow-wrap: anywhere; }
+
+#grid-pane { --tint: .48; }
+#grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 6px; }
+.cell { height: 44px; padding: 0; border: 0; border-radius: 3px; color: var(--dark); font: 600 17px var(--mono); }
+.key { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 15px; } .key li { display: flex; align-items: center; gap: 8px; } .key .cell { width: 14px; height: 14px; }
+.cell.queued { background: none; border: 2px solid var(--ink); } .cell.live { background: var(--lime); }
+.cell.passed { background: rgba(148,163,255,.2); border: 2px solid var(--lime); } .cell.merged { background: rgba(148,163,255,.66); }
+.cell.closed { background: rgba(255,255,255,.22); } .cell.blocked { background: var(--pink); }
+.cell[aria-pressed="true"] { outline: 3px solid var(--ink); outline-offset: 2px; }
+#detail h2.name { font-size: 22px; line-height: 1.25; margin: 0 0 4px; overflow-wrap: anywhere; }
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 18px; margin: 14px 0; font-size: 15px; } .facts dt { font: 13px/22px var(--mono); } .facts dd { overflow-wrap: anywhere; }
+.nums { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 24px; } .nums b { display: block; font: 500 33px/1.1 var(--mono); letter-spacing: -.06em; white-space: nowrap; }
+.rows { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 15px; } .rows dd { font: 600 14px/22px var(--mono); }
+@media (prefers-reduced-motion: reduce) { #sky i { animation: none; } #still { display: none; } }
+@media (max-width: 560px) { #app { padding: 14px; gap: 14px; } #side nav { grid-template-columns: repeat(3, auto); } #side nav button { padding: 0 10px; font-size: 15px; justify-content: center; } #side nav span { display: none; } .stage:not(.on) { min-height: 120px; } #log .kind { display: none; } }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <h1>Factory Command</h1>
-    <span class="caption" id="updated" aria-live="polite">[ loading ]</span>
-  </header>
-  <div id="banner" role="alert" hidden>Can't reach the factory. Retrying every 15 seconds; the figures below are from the last good update.</div>
-  <dl id="strip" aria-label="Factory status"></dl>
-
-  <section class="panel fig" aria-labelledby="fig-title">
-    <div style="min-width:0">
-      <h2 id="fig-title">[ fig. 1 — the week: one row per day, one square per daily run slot ]</h2>
-      <div class="scroller" tabindex="0" aria-label="Run slots for the last 7 days, scrolls sideways"><div class="week" id="week"></div></div>
-      <ul class="legend" id="legend" aria-label="Legend"></ul>
-      <p class="counter" id="counter">—</p>
+<div id="sky" aria-hidden="true"><div><i class="gas"></i><i class="far"></i><i class="rose"></i><i class="near1"></i><i class="near2"></i><i class="sun"></i><i class="planet"></i></div></div>
+<div id="app">
+  <aside id="side" class="glass" style="--tint: .5">
+    <h1>the factory</h1>
+    <nav aria-label="Views">
+      <button type="button" data-view="line">The line</button>
+      <button type="button" data-view="agent">Agent at work <span id="nav-live"></span></button>
+      <button type="button" data-view="runs">All runs <span id="nav-runs"></span></button>
+    </nav>
+    <div id="health"><p>Loading…</p></div>
+    <button type="button" class="link" id="still" style="padding: 0 14px">Still the sky</button>
+  </aside>
+  <main>
+    <div id="banner" role="alert" hidden></div>
+    <header id="head" class="glass"><div><p id="task">Loading the factory…</p><h2 id="headline" role="status"></h2></div><div id="next"></div></header>
+    <div data-pane="line" class="stack">
+      <section id="line" class="glass"><div class="top"><h2 class="cap">the line, live</h2><p id="rounds"></p></div><ol id="stages"></ol></section>
+      <div class="panes">
+        <section class="glass wide"><div class="top" style="margin: 0"><h2 class="cap">happening now</h2><button type="button" class="link" data-view="agent">Watch the agent</button></div><ol id="tail" class="steps"></ol></section>
+        <section class="glass narrow"><h2 class="cap">waiting on you</h2><ul id="waiting"></ul></section>
+      </div>
     </div>
-    <aside id="detail"><h2>[ selected run ]</h2><p class="muted">Loading…</p></aside>
-  </section>
-
-  <div class="lower">
-    <section class="panel" id="runs" aria-labelledby="runs-title"><h2 id="runs-title">[ latest runs ]</h2><p class="muted">Loading…</p></section>
-    <div class="side">
-      <section class="panel" id="rejected" aria-labelledby="rej-title"><h2 id="rej-title">[ rejected in 24 h ]</h2></section>
-      <section class="panel" id="limits" aria-labelledby="lim-title"><h2 id="lim-title">[ limits ]</h2></section>
+    <div data-pane="agent" class="panes" hidden>
+      <section class="glass wide"><h2 class="cap" style="margin-bottom: 14px">agent session</h2><ol id="log" class="steps"></ol><div id="code"></div></section>
+      <div class="narrow stack">
+        <section class="glass"><h2 class="cap" style="margin-bottom: 14px">files changed</h2><div id="files"></div></section>
+        <section class="glass"><h2 class="cap" style="margin-bottom: 14px">reviews</h2><div id="reviews"></div></section>
+      </div>
     </div>
-  </div>
-</main>
+    <div data-pane="runs" class="stack" hidden>
+      <section id="grid-pane" class="glass"><div class="top"><h2 class="cap" id="grid-title">runs</h2><ul id="key" class="key" aria-label="Legend"></ul></div><div id="grid"></div></section>
+      <div class="panes">
+        <section id="detail" class="glass wide" aria-label="Selected run"></section>
+        <div class="narrow stack">
+          <section class="glass"><h2 class="cap" style="margin-bottom: 14px">how the factory is doing</h2><div id="nums" class="nums"></div></section>
+          <section class="glass"><h2 class="cap" style="margin-bottom: 14px">limits and refusals</h2><dl id="limits" class="rows"></dl></section>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
 <script>
 "use strict";
-const REFRESH_MS = 15000, STALE_S = 180, LIST_SIZE = 12;
+const LIVE_MS = 5000, IDLE_MS = 15000, STALE_S = 180, GRID = 60, WEEK_S = 7 * 86400;
 const LANES = ["thermo-nuclear", "ponytail-review", "ux-laws", "tests", "lint", "secrets"];
-const RESULT = { pass: ["ok", "✓", "passed"], fail: ["bad", "×", "failed"], pending: ["", "…", "pending"] };
-const STAGES = {
-  queued: { label: "queued" },
-  building: { label: "building" },
-  fixing: { label: "fixing" },
-  qa: { label: "in QA" },
-  passed: { label: "passed gate" },
-  merged: { label: "merged" },
-  blocked: { label: "blocked", mark: "!" },
-  failed: { label: "failed", mark: "×" },
-};
+const WORD = { pass: "Passed", fail: "Failed", pending: "Reviewing", none: "Waiting" };
+const KINDS = { queued: "Queued", live: "In progress", passed: "Ready to merge", merged: "Merged", closed: "PR closed", blocked: "Stopped" };
+const VIEWS = ["line", "agent", "runs"];
+const $ = id => document.getElementById(id);
 let data = null, fetchedAt = 0, selected = null;
 
 function el(tag, props, ...children) {
   const node = Object.assign(document.createElement(tag), props);
-  for (const child of children) if (child != null) node.append(child);
+  node.append(...children.filter(child => child != null));
   return node;
 }
-function stageOf(run) {
-  if (run.status === "running") return run.attempt >= 1 ? "fixing" : "building";
-  if (run.status === "completed") return run.pr && run.pr.state === "MERGED" ? "merged" : "passed";
-  return run.status === "queued" || run.status === "qa" || run.status === "blocked" ? run.status : "failed";
-}
-function stageLabel(run) {
-  const key = stageOf(run);
-  if (key === "failed") return run.status || "unknown";
-  if (key === "passed" && run.pr && run.pr.state === "CLOSED") return "PR closed";
-  return STAGES[key].label;
-}
-function nowS() { return data.now + (Date.now() - fetchedAt) / 1000; }
-function ago(seconds) {
-  seconds = Math.max(0, Math.round(seconds));
-  if (seconds < 60) return seconds + "s ago";
-  if (seconds < 3600) return Math.floor(seconds / 60) + " min ago";
-  return Math.floor(seconds / 3600) + " h " + Math.floor(seconds % 3600 / 60) + " min ago";
-}
-function duration(run) {
-  const start = run.started_at || run.queued_at;
-  if (!start) return "—";
-  const s = Math.round((run.finished_at || nowS()) - start);
-  return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + s % 60 + "s" : Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m";
-}
-function clock(t) { return t ? new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "—"; }
-function chip(text, cls) { return el("span", { className: "chip " + (cls || ""), textContent: text }); }
-function prLink(run) {
-  if (!run.pr_url || !/^https:\/\//.test(run.pr_url)) return null;
-  return el("a", { href: run.pr_url, textContent: "PR #" + (run.pr_url.match(/(\d+)\/?$/) || ["", "?"])[1], target: "_blank", rel: "noopener" });
-}
-function lanes(run) {
-  if (!run.pr) return "";  // also passed to replaceChildren, which would print a null
-  return el("div", { className: "chips" }, ...LANES.map(name => {
-    const check = run.pr.checks.find(c => c.name === name);
-    if (!check) return null;
-    const [cls, glyph, word] = RESULT[check.result];
-    return el("span", { className: "chip " + cls, title: name + ": " + word },
-      el("span", { textContent: glyph + " ", ariaHidden: "true" }), name, el("span", { className: "sr", textContent: " " + word }));
-  }));
-}
-function select(runId) { selected = runId; render(); }
+const text = (tag, value, className = "") => el(tag, { textContent: value, className });
 
-function renderStrip() {
-  const hb = data.heartbeat, lim = data.limits;
-  const alive = Date.parse(hb.alive_at);
-  const age = isNaN(alive) ? Infinity : nowS() - alive / 1000;
-  const down = age > STALE_S;
-  document.title = (down ? "DOWN · " : "") + "Factory Command";
-  const items = [
-    ["Factory", down ? "DOWN" : "alive", down ? (isFinite(age) ? "last alive " + ago(age) : "never stamped alive") : "stamped " + ago(age)],
-    ["Pipeline", hb.pipeline_status || "—"],
-    ["Queue", lim.pending + " / " + lim.max_pending],
-    ["Runs, last 24 h", lim.runs_24h + " / " + lim.max_runs_per_day],
-    ["Rejected, last hour", String(data.rejections.last_hour)],
-  ];
-  document.getElementById("strip").replaceChildren(...items.map(([label, value, note], i) =>
-    el("div", { className: i === 0 && down ? "down" : "" }, el("dt", { textContent: label }),
-      el("dd", { textContent: value }), note ? el("dt", { textContent: note }) : null)));
+// ---- what the data means
+function kindOf(run) {
+  if (run.status === "queued") return "queued";
+  if (run.status === "running" || run.status === "qa") return "live";
+  if (run.status !== "completed") return "blocked";
+  return run.pr && run.pr.state === "MERGED" ? "merged" : run.pr && run.pr.state === "CLOSED" ? "closed" : "passed";
 }
-
-function renderWeek() {
-  const byDay = new Map();
-  for (const run of [...data.runs].reverse()) {
-    if (!run.queued_at) continue;
-    const key = new Date(run.queued_at * 1000).toDateString();
-    byDay.set(key, [...(byDay.get(key) || []), run]);
-  }
-  const slots = Math.max(data.limits.max_runs_per_day, ...[...byDay.values()].map(r => r.length));
-  const rows = [];
-  for (let i = 0; i < 7; i++) {
-    const day = new Date(); day.setDate(day.getDate() - i);
-    const name = i === 0 ? "Today" : i === 1 ? "Yesterday" : day.toLocaleDateString([], { weekday: "short", day: "numeric" });
-    const runs = byDay.get(day.toDateString()) || [];
-    const cells = [];
-    for (let s = 0; s < slots; s++) {
-      const run = runs[s];
-      if (!run) { cells.push(el("span", { className: "cell empty", ariaHidden: "true" })); continue; }
-      const key = stageOf(run), when = new Date(run.queued_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      cells.push(el("button", {
-        className: "cell " + key, type: "button", textContent: STAGES[key].mark || "",
-        title: run.run_id + " · " + stageLabel(run) + " · " + when + "\n" + run.task,
-        ariaLabel: name + " " + when + ", run " + run.run_id + ", " + stageLabel(run) + ": " + run.task,
-        ariaPressed: String(run.run_id === selected), onclick: () => select(run.run_id),
-      }));
-      cells[cells.length - 1].dataset.run = run.run_id;
-    }
-    rows.push(el("div", { className: "day" }, el("span", { textContent: name }), ...cells));
-  }
-  document.getElementById("week").replaceChildren(...rows);
-  const merged = new Set(data.runs.filter(r => r.pr && r.pr.state === "MERGED").map(r => r.pr_url)).size;
-  document.getElementById("counter").textContent =
-    `${data.runs.length.toLocaleString()} RUNS · ${data.limits.pending} ACTIVE · ${merged.toLocaleString()} PRS MERGED`;
-}
-
-function renderDetail() {
-  const box = document.getElementById("detail");
-  const run = data.runs.find(r => r.run_id === selected);
-  if (!run) return box.replaceChildren(el("h2", { textContent: "[ selected run ]" }), el("p", { className: "muted", textContent: "No runs yet. New requests appear here as soon as they are queued." }));
-  const reason = run.blocking_reason || run.error;
-  const rows = [
-    ["run", run.run_id], ["stage", stageLabel(run)], ["fix rounds", (run.attempt || 0) + " / " + data.limits.max_retries],
-    ["queued", clock(run.queued_at)], ["started", clock(run.started_at)], ["finished", clock(run.finished_at)],
-    ["duration", duration(run)], ["branch", run.branch || "—"], ["repo", run.repo || "this repo"],
-  ];
-  box.replaceChildren(
-    el("h2", { textContent: "[ selected run ]" }),
-    el("p", { className: "task", textContent: run.task }),
-    reason ? el("p", { className: "reason", textContent: reason }) : "",  // replaceChildren would print a null
-    el("dl", {}, ...rows.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })]),
-      ...(run.pr_url ? [el("dt", { textContent: "pr" }), el("dd", {}, prLink(run) || run.pr_url)] : [])),
-    lanes(run));
-}
-
-function renderRuns() {
-  const items = data.runs.slice(0, LIST_SIZE).map(run => {
-    const key = stageOf(run), reason = run.blocking_reason || run.error;
-    const li = el("li", { className: run.run_id === selected ? "selected" : "" },
-      el("button", { className: "pick", type: "button", ariaPressed: String(run.run_id === selected), onclick: () => select(run.run_id) }, el("b", { textContent: run.run_id }), run.task),
-      el("div", { className: "meta" },
-        chip(stageLabel(run), key === "blocked" || key === "failed" ? "bad" : key === "merged" ? "ok" : ""),
-        el("span", { textContent: "fix " + (run.attempt || 0), title: "fix rounds" }),
-        el("span", { textContent: duration(run), title: "duration" }), prLink(run)),
-      lanes(run),
-      (key === "blocked" || key === "failed") && reason ? el("p", { className: "reason", textContent: reason }) : null);
-    li.querySelector(".pick").dataset.run = run.run_id;
-    return li;
+const reasonOf = run => run.blocking_reason || run.error || "The run ended as " + run.status + ".";
+const roundsOf = run => run.fix_rounds || data.limits.max_retries;
+const nowS = () => data.now + (Date.now() - fetchedAt) / 1000;
+/** Runs a person must act on: a PR to merge, or a run that stopped this week and whose PR is not already settled. */
+function waiting() {
+  return data.runs.filter(run => {
+    const kind = kindOf(run), settled = run.pr && run.pr.state !== "OPEN";
+    return kind === "passed" || (kind === "blocked" && !settled && nowS() - (run.finished_at || 0) < WEEK_S);
   });
-  document.getElementById("runs").replaceChildren(el("h2", { textContent: "[ latest runs ]" }),
-    items.length ? el("ol", {}, ...items) : el("p", { className: "muted", textContent: "No runs yet." }));
+}
+const checkOf = (run, lane) => { const check = run.pr && run.pr.checks.find(c => c.name === lane || c.name === "gate / " + lane); return check ? check.result : "none"; };
+/** The run on the line and its stage (0 intake to 4 merge). Planning is a first round that has not edited a file yet. */
+function onTheLine() {
+  const live = data.runs.find(run => kindOf(run) === "live");
+  if (live) {
+    const planning = !live.attempt && !(data.feed && Object.keys(data.feed.files).length);
+    return { run: live, stage: live.status === "qa" ? 3 : planning ? 1 : 2 };
+  }
+  const ready = data.runs.find(run => kindOf(run) === "passed");
+  if (ready) return { run: ready, stage: 4 };
+  const next = data.runs.filter(run => run.status === "queued").pop();
+  return next ? { run: next, stage: 0 } : { run: null, stage: -1 };
+}
+function headline({ run, stage }) {
+  if (!run) return "Idle";
+  const pipeline = data.heartbeat.pipeline_status || "";
+  if (kindOf(run) === "live" && pipeline.startsWith("paused")) return "Paused";
+  if (stage === 2 && run.attempt) return `Fixing, round ${run.attempt} of ${roundsOf(run)}`;
+  return ["Starting", "Planning", "Building", "In review", "Ready to merge"][stage];
 }
 
-function renderSide() {
-  const reasons = Object.entries(data.rejections.last_24h).sort((a, b) => b[1] - a[1]);
-  document.getElementById("rejected").replaceChildren(el("h2", { textContent: "[ rejected in 24 h ]" }),
-    reasons.length ? el("dl", { className: "rows" }, ...reasons.flatMap(([r, n]) => [el("dt", { textContent: r }), el("dd", { textContent: String(n) })]))
-      : el("p", { className: "muted", textContent: "No rejected requests in the last 24 hours." }));
-  const lim = data.limits;
-  const rows = [["In flight (queued, building, in QA)", lim.pending + " / " + lim.max_pending],
-    ["Queued in any 24 h", lim.runs_24h + " / " + lim.max_runs_per_day], ["Fix rounds per PR", String(lim.max_retries)]];
-  document.getElementById("limits").replaceChildren(el("h2", { textContent: "[ limits ]" }),
-    el("dl", { className: "rows" }, ...rows.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })])),
-    el("p", { className: "muted", textContent: "New requests get “too many runs” while either cap is reached." }));
+// ---- formatting
+function span(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min" : Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min";
+}
+const duration = run => run.started_at ? span((run.finished_at || nowS()) - run.started_at) : "—";
+const clock = t => t ? new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "—";
+const time = t => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+function prLink(run, className = "") {
+  if (!run.pr_url || !run.pr_url.startsWith("https://")) return null;
+  return el("a", { href: run.pr_url, className, target: "_blank", rel: "noopener", textContent: "Open PR #" + (run.pr_url.match(/(\d+)\/?$/) || ["", ""])[1] });
+}
+const empty = message => text("p", message);
+
+// ---- shared pieces
+function lanes(run) {
+  return el("ul", { className: "lanes" }, ...LANES.map(lane => { const result = checkOf(run, lane); return el("li", { className: result }, text("span", lane), text("span", WORD[result])); }));
+}
+function files(limit) {
+  const all = Object.entries(data.feed ? data.feed.files : {}).sort((a, b) => b[1][0] + b[1][1] - a[1][0] - a[1][1]);
+  if (!all.length) return empty("No edits yet.");
+  const most = Math.max(1, all[0][1][0] + all[0][1][1]);
+  const items = all.slice(0, limit).map(([path, [added, removed]]) => {
+    const bar = el("i", { ariaHidden: "true" });
+    bar.style.setProperty("--w", 100 * (added + removed) / most + "%");
+    return el("li", { title: path }, text("span", path.split("/").pop()), text("span", `+${added} −${removed}`, "mono"), bar);
+  });
+  return el("div", {}, el("ul", { className: "files" }, ...items), all.length > limit ? text("p", `and ${all.length - limit} more`) : null);
+}
+function stepRow(step, withKind) {
+  const title = (step.title || step.path || step.kind) + (step.status === "failed" ? " (failed)" : "");
+  return el("li", {}, text("span", time(step.time), "mono"), withKind ? text("span", step.kind, "mono kind") : null, text("span", title));
+}
+
+// ---- the three views
+function renderHead(line) {
+  const { run, stage } = line, says = headline(line), pipeline = data.heartbeat.pipeline_status || "";
+  $("task").textContent = run ? run.task : "No run in progress. Send a task and it appears here.";
+  if ($("headline").textContent !== says) $("headline").textContent = says;  // a status region: rewriting it repeats the announcement
+  const note = says === "Paused" ? pipeline : stage === 4 ? "" : run ? "No input needed" : "";
+  $("next").replaceChildren(...[run && kindOf(run) === "live" ? text("span", duration(run), "mono") : null, note ? text("span", note) : null, stage === 4 ? prLink(run, "go") : null].filter(Boolean));
+}
+function renderLine(line) {
+  const { run, stage } = line, steps = data.feed ? data.feed.steps : [], changed = data.feed ? Object.values(data.feed.files) : [];
+  const queued = data.runs.filter(r => r.status === "queued").length, passed = run ? LANES.filter(lane => checkOf(run, lane) === "pass").length : 0;
+  const sum = i => changed.reduce((total, counts) => total + counts[i], 0);
+  const past = (i, done) => stage > i ? done : "Not started";
+  const latest = steps.length ? steps[steps.length - 1] : null;
+  const stages = [
+    ["intake", queued ? queued + " queued" : "Queue is empty", () => text("p", "Next in line. It starts in a moment.", "say")],
+    ["plan", past(1, "Done"), () => text("p", latest ? latest.title : "Reading the code.", "say")],
+    ["build", stage > 2 && changed.length ? `+${sum(0)} −${sum(1)} in ${changed.length} files` : past(2, "Done"), () => files(5)],
+    ["review", run && run.pr && run.attempt && stage === 2 ? `${passed} of ${LANES.length} passed` : past(3, `${passed} of ${LANES.length} passed`), () => lanes(run)],
+    ["merge", "Only you can merge", () => el("div", {}, text("p", "Every review passed. The last step is yours.", "say"))],
+  ];
+  $("stages").replaceChildren(...stages.map(([name, note, body], i) => {
+    const on = i === stage, item = el("li", { className: "stage" + (on ? " on" : i < stage ? " done" : "") },
+      el("h3", {}, `0${i + 1} ${name}`, on ? text("span", run.run_id) : null), on ? body() : text("p", note));
+    if (on) item.setAttribute("aria-current", "step");
+    return item;
+  }));
+  $("rounds").textContent = !run ? "" : run.attempt ? `Sent back ${run.attempt} of ${roundsOf(run)} times allowed` : `Reviews can send work back ${roundsOf(run)} times`;
+  $("tail").replaceChildren(...(steps.length ? steps.slice(-4).reverse().map(step => stepRow(step)) : [el("li", {}, run && kindOf(run) === "live" ? "Waiting for the agent's first step." : "The agent is not working right now.")]));
+  const all = waiting();
+  $("waiting").replaceChildren(...(all.length ? all.slice(0, 2).map(item => {
+    const ready = kindOf(item) === "passed";
+    const act = el("button", { type: "button", className: "link", textContent: "See what happened", onclick: () => { selected = item.run_id; show("runs"); } });
+    act.dataset.key = "act-" + item.run_id;
+    return el("li", {}, text("b", ready ? "Merge" : "Decide"), text("p", item.task), ready ? null : text("p", reasonOf(item), "bad"), ready && prLink(item) || act);
+  }) : [el("li", {}, "Nothing. The factory will ask when it needs you.")]),
+    ...(all.length > 2 ? [el("li", {}, `and ${all.length - 2} more in All runs`)] : []));
+}
+function renderAgent({ run }) {
+  const steps = data.feed ? data.feed.steps : [];
+  $("log").replaceChildren(...(steps.length ? steps.slice(-10).map(step => stepRow(step, true)) : [el("li", {}, "The agent's steps appear here while a run is building.")]));
+  const edit = [...steps].reverse().find(step => step.lines && step.lines.length);
+  $("code").replaceChildren(edit ? el("pre", { tabIndex: 0 }, text("b", "Last edit, " + edit.path), ...edit.lines.map(l => text("span", l, l[0] === "-" ? "cut" : ""))) : "");
+  $("files").replaceChildren(files(12));
+  $("reviews").replaceChildren(run ? lanes(run) : empty("No run to review."));
+}
+function renderRuns() {
+  const shown = data.runs.slice(0, GRID);
+  $("grid-title").textContent = `last ${shown.length} runs, newest first`;
+  $("grid").replaceChildren(...(shown.length ? shown.map(run => {
+    const kind = kindOf(run), cell = el("button", { type: "button", className: "cell " + kind, textContent: kind === "blocked" ? "!" : "", title: `${KINDS[kind]}: ${run.task}`,
+      ariaLabel: `${KINDS[kind]}, ${clock(run.queued_at)}: ${run.task}`, ariaPressed: String(run.run_id === selected), onclick: () => { selected = run.run_id; render(); } });
+    cell.dataset.key = "cell-" + run.run_id;
+    return cell;
+  }) : [empty("No runs yet.")]));
+  const run = data.runs.find(r => r.run_id === selected);
+  if (!run) $("detail").replaceChildren(empty("New requests appear here as soon as they are queued."));
+  else {
+    const kind = kindOf(run), facts = [["run", run.run_id], ["fix rounds", `${run.attempt || 0} of ${roundsOf(run)}`], ["queued", clock(run.queued_at)], ["finished", clock(run.finished_at)],
+      ["duration", duration(run)], ["repo", run.repo || "the factory itself"], ["branch", run.branch || "—"]];
+    $("detail").replaceChildren(text("h2", run.task, "name"), text("p", KINDS[kind], kind === "blocked" ? "bad" : ""), kind === "blocked" ? text("p", reasonOf(run)) : "",
+      el("dl", { className: "facts" }, ...facts.flatMap(([k, v]) => [text("dt", k), text("dd", v)])), run.pr ? lanes(run) : "", el("p", { style: "margin-top: 14px" }, prLink(run)));
+  }
+  const done = data.runs.filter(r => !["queued", "live"].includes(kindOf(r))), good = done.filter(r => r.status === "completed");
+  const share = part => done.length ? Math.round(100 * part.length / done.length) + "%" : "—";
+  const lengths = good.filter(r => r.started_at && r.finished_at).map(r => r.finished_at - r.started_at).sort((a, b) => a - b);
+  const nums = [[share(done.filter(r => kindOf(r) === "merged")), "of finished runs merged"], [share(good.filter(r => !r.attempt)), "passed review first time"],
+    [String(done.length - good.length), "runs stopped"], [lengths.length ? span(lengths[Math.floor(lengths.length / 2)]) : "—", "typical time to ready"]];
+  $("nums").replaceChildren(...nums.map(([value, label]) => el("p", {}, text("b", value), label)));
+  const lim = data.limits, refused = Object.entries(data.rejections.last_24h).sort((a, b) => b[1] - a[1]);
+  const rows = [["In flight", `${lim.pending} of ${lim.max_pending}`], ["Runs in 24 h", `${lim.runs_24h} of ${lim.max_runs_per_day}`], ["Refused in the last hour", String(data.rejections.last_hour)],
+    ...refused.map(([reason, n]) => [`${reason}, 24 h`, String(n)])];
+  $("limits").replaceChildren(...rows.flatMap(([k, v]) => [text("dt", k), text("dd", v)]));
+}
+const sinceAlive = () => nowS() - Date.parse(data.heartbeat.alive_at) / 1000;
+const isDown = () => !(sinceAlive() <= STALE_S);  // never stamped is NaN, which counts as down
+function renderHealth() {
+  const age = sinceAlive(), down = isDown(), lim = data.limits;
+  $("health").replaceChildren(el("p", { className: down ? "bad" : "" }, text("b", down ? "Factory is down" : "Factory is online")),
+    down ? text("p", isNaN(age) ? "It has never reported in." : `Last seen ${span(age)} ago.`) : text("p", `${lim.runs_24h} of ${lim.max_runs_per_day} runs used in 24\u00a0h`));
+}
+function banner(message) {  // an alert region: rewriting the same words would announce them again
+  if ($("banner").textContent !== message) $("banner").textContent = message;
+  $("banner").hidden = !message;
 }
 
 function render() {
   if (!data) return;
-  const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.run;
-  const focusedKind = focused && document.activeElement.className;
-  if (!data.runs.some(r => r.run_id === selected)) selected = data.runs.length ? data.runs[0].run_id : null;
-  renderStrip(); renderWeek(); renderDetail(); renderRuns(); renderSide();
-  if (focused) {
-    const again = [...document.querySelectorAll("[data-run]")].find(n => n.dataset.run === focused && n.className === focusedKind);
-    if (again) again.focus();
-  }
+  const focused = document.activeElement && document.activeElement.dataset.key;
+  if (!data.runs.some(run => run.run_id === selected)) selected = (waiting()[0] || data.runs[0] || {}).run_id || null;
+  const line = onTheLine();
+  renderHealth();
+  document.title = (isDown() ? "DOWN" : headline(line)) + " · Factory Command";
+  $("nav-live").textContent = line.run && kindOf(line.run) === "live" ? "live" : "";
+  $("nav-runs").textContent = data.runs.length;
+  renderHead(line); renderLine(line); renderAgent(line); renderRuns();
+  if (focused) { const again = document.querySelector(`[data-key="${CSS.escape(focused)}"]`); if (again) again.focus(); }
 }
-function tick() {
-  if (!data) return;
-  document.getElementById("updated").textContent = "[ updated " + ago((Date.now() - fetchedAt) / 1000) + " ]";
-  renderStrip();
+function show(view) { if (location.hash === "#" + view) route(); else location.hash = view; }
+function route() {
+  const view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "line";
+  for (const pane of document.querySelectorAll("[data-pane]")) pane.hidden = pane.dataset.pane !== view;
+  for (const tab of document.querySelectorAll("nav [data-view]")) tab.dataset.view === view ? tab.setAttribute("aria-current", "page") : tab.removeAttribute("aria-current");
+  render();
 }
 async function refresh() {
   try {
@@ -311,18 +363,24 @@ async function refresh() {
     if (!response.ok) throw new Error(response.status);
     data = await response.json();
     fetchedAt = Date.now();
-    document.getElementById("banner").hidden = true;
-    render();
+    banner(isDown() ? "The factory is down, so nothing is being built. This page shows its last records." : "");
   } catch (_) {
-    document.getElementById("banner").hidden = false;
+    banner("Can't reach the factory. Retrying every 15 seconds. " + (data ? `This is from ${time(fetchedAt / 1000)}.` : "Nothing has loaded yet."));
   }
-  tick();
-  setTimeout(refresh, REFRESH_MS);
+  render();
+  setTimeout(refresh, data && $("banner").hidden && data.runs.some(run => kindOf(run) === "live") ? LIVE_MS : IDLE_MS);
 }
-document.getElementById("legend").replaceChildren(
-  ...Object.entries(STAGES).map(([key, s]) => el("li", {}, el("span", { className: "cell " + key, textContent: s.mark || "", ariaHidden: "true" }), s.label)),
-  el("li", {}, el("span", { className: "cell empty", ariaHidden: "true" }), "free slot"));
-setInterval(tick, 1000);
+function still(on) {
+  $("sky").classList.toggle("still", on);
+  $("still").textContent = on ? "Move the sky" : "Still the sky";
+  localStorage.setItem("still", on ? "1" : "");
+}
+$("key").replaceChildren(...Object.entries(KINDS).map(([kind, label]) => el("li", {}, el("span", { className: "cell " + kind, ariaHidden: "true" }), label)));
+for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => show(button.dataset.view));
+$("still").addEventListener("click", () => still(!$("sky").classList.contains("still")));
+still(localStorage.getItem("still") === "1");
+addEventListener("hashchange", route);
+route();
 refresh();
 </script>
 </body>
